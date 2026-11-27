@@ -19,12 +19,18 @@ const DEFAULT_WEBHOOK_METHOD = "POST"
 ///|
 /// 退避调度常量：基数 500ms、封顶 8000ms、attempt 归一上限 6
 const WEBHOOK_BACKOFF_BASE_MS = 500
+
+///|
 const WEBHOOK_BACKOFF_CAP_MS = 8000
+
+///|
 const WEBHOOK_BACKOFF_MAX_ATTEMPT = 6
 
 ///|
 /// HTTP 成功状态码区间 [200, 300)（2xx 判定，RFC 9110 语义）
 const HTTP_STATUS_OK_MIN = 200
+
+///|
 const HTTP_STATUS_OK_EXCLUSIVE_MAX = 300
 
 ///|
@@ -45,16 +51,16 @@ pub fn webhook_request_json(
     None => ""
   }
   "{\"method\":\"" +
-    escape_json_string(http_method) +
-    "\",\"url\":\"" +
-    escape_json_string(url) +
-    "\",\"headers\":" +
-    headers +
-    ",\"body\":\"" +
-    escape_json_string(b) +
-    "\",\"timeout\":" +
-    timeout_ms.to_string() +
-    "}"
+  escape_json_string(http_method) +
+  "\",\"url\":\"" +
+  escape_json_string(url) +
+  "\",\"headers\":" +
+  headers +
+  ",\"body\":\"" +
+  escape_json_string(b) +
+  "\",\"timeout\":" +
+  timeout_ms.to_string() +
+  "}"
 }
 
 ///|
@@ -67,8 +73,10 @@ pub fn webhook_backoff_delay_ms(attempt : Int32) -> Int32 {
   let cap = WEBHOOK_BACKOFF_CAP_MS
   let n = if attempt > WEBHOOK_BACKOFF_MAX_ATTEMPT {
     WEBHOOK_BACKOFF_MAX_ATTEMPT
+  } else if attempt < 0 {
+    0
   } else {
-    if attempt < 0 { 0 } else { attempt }
+    attempt
   }
   let mut d = base
   let mut i = 0
@@ -76,7 +84,11 @@ pub fn webhook_backoff_delay_ms(attempt : Int32) -> Int32 {
     d = d * 2
     i = i + 1
   }
-  if d > cap { cap } else { d }
+  if d > cap {
+    cap
+  } else {
+    d
+  }
 }
 
 ///|
@@ -152,42 +164,53 @@ pub fn run_webhook_action(
   // 诚实降级：非 js 目标无 HTTP 能力
   if !wh_http_available() {
     return ActionOutcome::new(
-      "webhook",
-      false,
-      -1,
-      "",
-      "webhook HTTP 当前目标不可用（wasm/native 无 node:http）：已诚实降级，不伪装成功",
+      "webhook", false, -1, "", "webhook HTTP 当前目标不可用（wasm/native 无 node:http）：已诚实降级，不伪装成功",
     )
   }
   let req_json = webhook_request_json(
-    url, mth, spec.headers_json, Some(body), timeout_ms,
+    url,
+    mth,
+    spec.headers_json,
+    Some(body),
+    timeout_ms,
   )
   let out = ffi_wh_http(req_json, timeout_ms)
   let j = @json.parse(out) catch {
     _ =>
       return ActionOutcome::new(
-        "webhook", false, -1, "", "webhook 响应解析失败: " + out,
+        "webhook",
+        false,
+        -1,
+        "",
+        "webhook 响应解析失败: " + out,
       )
   }
   match j {
     { "ok": True, "status": Number(st, ..), "body": String(b), .. } => {
       let status = st.to_int()
-      let ok = status >= HTTP_STATUS_OK_MIN && status < HTTP_STATUS_OK_EXCLUSIVE_MAX
+      let ok = status >= HTTP_STATUS_OK_MIN &&
+        status < HTTP_STATUS_OK_EXCLUSIVE_MAX
       if ok {
         ActionOutcome::new("webhook", true, status, b, "")
       } else {
         ActionOutcome::new(
-          "webhook", false, status, "", "webhook 非 2xx 响应: " + b,
+          "webhook",
+          false,
+          status,
+          "",
+          "webhook 非 2xx 响应: " + b,
         )
       }
     }
     { "ok": False, "error": String(e), .. } =>
-      ActionOutcome::new(
-        "webhook", false, -1, "", "webhook 请求失败: " + e,
-      )
+      ActionOutcome::new("webhook", false, -1, "", "webhook 请求失败: " + e)
     _ =>
       ActionOutcome::new(
-        "webhook", false, -1, "", "webhook 响应结构意外: " + out,
+        "webhook",
+        false,
+        -1,
+        "",
+        "webhook 响应结构意外: " + out,
       )
   }
 }

@@ -29,12 +29,18 @@ const EXEC_COMMAND_TIMEOUT_SECONDS = 60.0
 /// RX-MBT 0.4.4 exec_error_text 契约（parse_exit_error 解析锚点）
 /// 非零退出 → "执行失败: 退出码 N[；stderr: S]"，与 moon.mod 锁定版本绑定。
 const RX_EXIT_ERROR_PREFIX = "执行失败: 退出码 "
+
+///|
 const RX_EXIT_STDERR_SEP = "；stderr: "
 
 ///|
 /// exec_error_text 映射文本（v1.0 输出契约，不可随意改动）
 const EXEC_ERR_TEXT_POLICY_DENIED = "策略拒绝: "
+
+///|
 const EXEC_ERR_TEXT_SPAWN_FAILED = "执行失败: "
+
+///|
 const EXEC_ERR_TEXT_OTHER = "执行错误"
 
 ///|
@@ -127,7 +133,10 @@ pub extend AcceptanceResult with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
 /// 构造验收判定结果
-pub fn AcceptanceResult::new(accepted : Bool, reason : String) -> AcceptanceResult {
+pub fn AcceptanceResult::new(
+  accepted : Bool,
+  reason : String,
+) -> AcceptanceResult {
   { accepted, reason, }
 }
 
@@ -341,13 +350,7 @@ pub fn run_command_action(
       match spec.acceptance {
         None =>
           // v1.0 行为（向后兼容锁）
-          ActionOutcome::new(
-            "command",
-            ok,
-            r.exit_code,
-            r.stdout,
-            r.stderr,
-          )
+          ActionOutcome::new("command", ok, r.exit_code, r.stdout, r.stderr)
         Some(acc) => {
           let hit = match acc.artifact_glob {
             Some(g) => Some(artifact_glob_hit(watch_dir, g))
@@ -374,13 +377,7 @@ pub fn run_command_action(
       match spec.acceptance {
         None =>
           // v1.0 行为（向后兼容锁）：非零退出 exit_code=-1，原因入 stderr
-          ActionOutcome::new(
-            "command",
-            false,
-            -1,
-            "",
-            err_text,
-          )
+          ActionOutcome::new("command", false, -1, "", err_text)
         Some(acc) =>
           match parse_exit_error(err_text) {
             Some((code, real_stderr)) => {
@@ -577,7 +574,10 @@ fn publish_lifecycle(
   }
   events.val.push(ev)
   println(
-    "[lifecycle] " + ev.event_name() + " path=" + ev.path +
+    "[lifecycle] " +
+    ev.event_name() +
+    " path=" +
+    ev.path +
     (if message == "" { "" } else { " msg=" + message }),
   )
 }
@@ -652,8 +652,7 @@ pub async fn ProductTracker::sweep_expired_to_trash(
   for record in expired {
     match trash_file(record.path, watch_dir) {
       Ok(_) => {
-        let bucket =
-          TRASH_DIR_NAME + "/" + Int64::to_string(@rx.real_now())
+        let bucket = TRASH_DIR_NAME + "/" + Int64::to_string(@rx.real_now())
         publish_lifecycle(
           bus,
           events,
@@ -665,8 +664,10 @@ pub async fn ProductTracker::sweep_expired_to_trash(
       Err(e) => {
         let _ = e
         println(
-          "[lifecycle] product.trash_failed path=" + record.path +
-          " err=" + e.to_string(),
+          "[lifecycle] product.trash_failed path=" +
+          record.path +
+          " err=" +
+          e.to_string(),
         )
       }
     }
@@ -780,12 +781,7 @@ pub fn LifecycleEvent::new(
   kind : @config.LifecycleEventType,
   path : String,
 ) -> LifecycleEvent {
-  {
-    kind,
-    path,
-    timestamp_ns: @rx.real_now().to_int().to_int64(),
-    message: "",
-  }
+  { kind, path, timestamp_ns: @rx.real_now().to_int().to_int64(), message: "", }
 }
 
 ///|
@@ -795,12 +791,7 @@ pub fn LifecycleEvent::new_with_message(
   path : String,
   message : String,
 ) -> LifecycleEvent {
-  {
-    kind,
-    path,
-    timestamp_ns: @rx.real_now().to_int().to_int64(),
-    message,
-  }
+  { kind, path, timestamp_ns: @rx.real_now().to_int().to_int64(), message, }
 }
 
 ///|
@@ -951,9 +942,8 @@ pub fn render_placeholders(
           i = i + name.length()
           match value {
             Some(v) => out.val = out.val + v
-            None => {
+            None =>
               warns.val.push("变量解析失败，已替换为空串: " + name)
-            }
           }
         }
       }
@@ -1012,10 +1002,10 @@ fn find_unknown_var_end(chars : Array[Char], at : Int32) -> Int32? {
 /// 变量引用扫描用的标识符字符（字母 / 数字 / 下划线 / 点）
 fn is_ident_char(c : Char) -> Bool {
   (c >= 'a' && c <= 'z') ||
-    (c >= 'A' && c <= 'Z') ||
-    (c >= '0' && c <= '9') ||
-    c == '_' ||
-    c == '.'
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_' ||
+  c == '.'
 }
 
 ///|
@@ -1057,7 +1047,7 @@ pub struct InternalRegistry {
 ///|
 /// 构造空注册表
 pub fn InternalRegistry::new() -> InternalRegistry {
-  { handlers: Map([], capacity=INTERNAL_REGISTRY_INIT_CAPACITY) }
+  { handlers: Map([], capacity=INTERNAL_REGISTRY_INIT_CAPACITY), }
 }
 
 ///|
@@ -1143,7 +1133,7 @@ pub fn run_action(
   bus~ : LifecycleBus? = None,
   events~ : Ref[Array[LifecycleEvent]] = Ref::Ref([]),
   // P3：TTL 追踪表引用（daemon 持有，sweep 任务复用同一实例）
-  tracked~ : Ref[ProductTracker] = Ref::Ref({ records: [] }),
+  tracked~ : Ref[ProductTracker] = Ref::Ref({ records: [], }),
 ) -> Result[ActionOutcome, String] {
   // 记录执行开始时间
   let start_time_ns = @rx.real_now().to_int().to_int64()
@@ -1195,7 +1185,7 @@ pub fn run_action(
   // mcp/webhook/internal 无稳定"产物成功"判据，登记会制造假到期。
   if spec.kind == "command" {
     match result {
-      Ok(o) => {
+      Ok(o) =>
         if o.accepted {
           publish_lifecycle(
             bus,
@@ -1206,7 +1196,6 @@ pub fn run_action(
           )
           tracked.val = tracked.val.register_spec(ev.path, spec)
         }
-      }
       Err(_) => ()
     }
   }
@@ -1217,7 +1206,12 @@ pub fn run_action(
   // 如果日志启用，输出日志
   if logging_config.enabled {
     let status = match result {
-      Ok(outcome) => if outcome.accepted { "success" } else { "acceptance_failed" }
+      Ok(outcome) =>
+        if outcome.accepted {
+          "success"
+        } else {
+          "acceptance_failed"
+        }
       Err(_) => "failure"
     }
     let result_summary = match result {
@@ -1225,7 +1219,10 @@ pub fn run_action(
         if outcome.accepted {
           "exit_code=" + outcome.exit_code.to_string()
         } else {
-          "exit_code=" + outcome.exit_code.to_string() + " " + outcome.acceptance_reason
+          "exit_code=" +
+          outcome.exit_code.to_string() +
+          " " +
+          outcome.acceptance_reason
         }
       Err(err) => "error=" + err
     }

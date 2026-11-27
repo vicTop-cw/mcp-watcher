@@ -28,11 +28,7 @@ fn watch_folder_recursive(
   ) -> @rx.Subscription {
     let id = ffi_watch_start_rec(path, fn(id, kind_tag, ts, raw, fname) {
       let _ = id
-      let full = if fname == "" {
-        path
-      } else {
-        join_rel(path, fname)
-      }
+      let full = if fname == "" { path } else { join_rel(path, fname) }
       let kind = match kind_tag {
         0 => @mon.WatchKind::Created
         1 => @mon.WatchKind::Modified

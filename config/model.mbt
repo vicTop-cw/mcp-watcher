@@ -41,14 +41,24 @@ pub const DEFAULT_LOG_FILE = "mcp-watcher.log"
 ///|
 /// 优先级分档阈值（有业务语义，见 PriorityLevel 注释）
 const PRIORITY_CRITICAL_MIN = 100
+
+///|
 const PRIORITY_HIGH_MIN = 50
+
+///|
 const PRIORITY_MEDIUM_MIN = 0
+
+///|
 const PRIORITY_LOW_MIN = -50
 
 ///|
 /// Config 顶层默认值（Config::default / 规则文件缺省字段）
 const DEFAULT_SCHEMA_VERSION = 1
+
+///|
 const DEFAULT_RECURSIVE = true
+
+///|
 const DEFAULT_DEBOUNCE_MS = 0
 
 ///|
@@ -280,10 +290,23 @@ pub fn ActionSpec::new(
   acceptance : AcceptanceSpec?,
 ) -> ActionSpec {
   {
-    kind, argv, target, body, ttl: DEFAULT_TTL_SECONDS, cleanup: DEFAULT_CLEANUP_MODE,
-    acceptance, op: None, message: None,
-    url: None, http_method: None, headers_json: None, timeout_ms: DEFAULT_ACTION_TIMEOUT_MS,
-    server: None, mcp_args_json: None, server_args: None, transport: None,
+    kind,
+    argv,
+    target,
+    body,
+    ttl: DEFAULT_TTL_SECONDS,
+    cleanup: DEFAULT_CLEANUP_MODE,
+    acceptance,
+    op: None,
+    message: None,
+    url: None,
+    http_method: None,
+    headers_json: None,
+    timeout_ms: DEFAULT_ACTION_TIMEOUT_MS,
+    server: None,
+    mcp_args_json: None,
+    server_args: None,
+    transport: None,
   }
 }
 

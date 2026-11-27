@@ -36,15 +36,19 @@ test "mcp native: stdio 传输不可用 → 诚实降级（ok=false + 可诊断�
 ///|
 test "mcp native: run_action 的 mcp 分支返回 Err（诚实降级）" {
   let spec = @config.ActionSpec::new_mcp("node", "publish", None, None, 1000)
-  let logging : @config.LoggingConfig =
-    { enabled: false, log_dir: "", log_file: "mcp-watcher.log", }
-  match @action.run_action(
-    spec,
-    mk_ev_mcpn("/tmp/a.txt"),
-    @action.build_policy(["node"]),
-    logging,
-    ".",
-  ) {
+  let logging : @config.LoggingConfig = {
+    enabled: false,
+    log_dir: "",
+    log_file: "mcp-watcher.log",
+  }
+  match
+    @action.run_action(
+      spec,
+      mk_ev_mcpn("/tmp/a.txt"),
+      @action.build_policy(["node"]),
+      logging,
+      ".",
+    ) {
     Ok(_) => assert_true(false)
     Err(e) => assert_true(e.contains("mcp"))
   }
@@ -61,8 +65,7 @@ test "mcp 全目标: sse/http transport 未实现 → 可诊断 Err（v1 仅 std
   )
   // 直接构造 sse 变体：复用 new_mcp 后无法改 transport（字段非 pub 可写），
   // 故经 loader 解析构造
-  let json =
-    "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\"," +
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\"," +
     "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
     "\"actions\":[{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"publish\",\"transport\":\"sse\"}]}]}"
   match @config.Config::from_json(json) {

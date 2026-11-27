@@ -1,9 +1,10 @@
+///|
 /// fs_nodes 行模型与 JSON 输出（vector-index-design §3.2 / §6.2）
 pub(all) struct Node {
   path : String
   rel_path : String
   parent : String?
-  depth : Int
+  depth : Int32
   node_type : String // "file" | "dir"
   size : Int64
   mtime : Int64
@@ -11,6 +12,7 @@ pub(all) struct Node {
   ext : String
 }
 
+///|
 /// JSON 对象（jsonl 每行一个；text 表按此字段子集展示）
 pub fn node_to_json(n : Node) -> String {
   let parent = match n.parent {
@@ -31,6 +33,7 @@ pub fn node_to_json(n : Node) -> String {
   obj.stringify()
 }
 
+///|
 /// 取路径末段（文件名/目录名）
 pub fn path_leaf(p : String) -> String {
   let s = normalize_slash(p)
@@ -41,6 +44,7 @@ pub fn path_leaf(p : String) -> String {
   }
 }
 
+///|
 /// 规范化：反斜杠 -> 正斜杠、去除末尾斜杠（根 "/" 除外）
 pub fn normalize_slash(p : String) -> String {
   let mut out = ""
@@ -59,8 +63,9 @@ pub fn normalize_slash(p : String) -> String {
   out[0:end].to_owned()
 }
 
+///|
 /// 计算深度（按 / 段数；根（不含前导盘符/根斜杠）为 0）
-pub fn depth_of(p : String) -> Int {
+pub fn depth_of(p : String) -> Int32 {
   let s = normalize_slash(p)
   let mut depth = 0
   let mut i = 0

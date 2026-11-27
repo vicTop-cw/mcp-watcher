@@ -27,9 +27,9 @@ test "R1: install_real_clock 后 real_now 返回正的 epoch 毫秒" {
 ///|
 /// R4 · EventBus：发布 / 订阅闭环
 test "R4: EventBus 发布订阅闭环" {
-  let bus : @rx.EventBus[Int] = @rx.EventBus::new()
-  let counter : Ref[Int] = Ref::Ref(0)
-  let _ = bus.subscribe("demo.*", fn(ev : @rx.TriggerEvent[Int]) {
+  let bus : @rx.EventBus[Int32] = @rx.EventBus::new()
+  let counter : Ref[Int32] = Ref::Ref(0)
+  let _ = bus.subscribe("demo.*", fn(ev : @rx.TriggerEvent[Int32]) {
     counter.val = counter.val + ev.payload
   })
   bus.publish("demo.hit", 5)
@@ -40,9 +40,11 @@ test "R4: EventBus 发布订阅闭环" {
 ///|
 /// R4 · TriggerRegistry：泛型类型可跨包实例化
 test "R4: TriggerRegistry 可跨包实例化" {
-  let reg : @rx.TriggerRegistry[Int] = @rx.TriggerRegistry::new()
-  let seen : Ref[Int] = Ref::Ref(0)
-  let _ = reg.register("a.*", fn(_ : @rx.TriggerEvent[Int]) { seen.val = seen.val + 1 })
+  let reg : @rx.TriggerRegistry[Int32] = @rx.TriggerRegistry::new()
+  let seen : Ref[Int32] = Ref::Ref(0)
+  let _ = reg.register("a.*", fn(_ : @rx.TriggerEvent[Int32]) {
+    seen.val = seen.val + 1
+  })
   reg.fire("a.b", 1)
   assert_eq(seen.val, 1)
 }

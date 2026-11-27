@@ -12,6 +12,8 @@ import {
 }
 
 options(
+  // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
+  warnings: "-0029",
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
   // guard_native_test.mbt 走真实 Windows cmd 命令（守卫门 exit 语义 + 组合场景），
   // js/wasm 下命令行为不一致，门控为 native 专属（与 action 包同范式）。

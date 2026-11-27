@@ -9,8 +9,14 @@
 /// cron 搜索步长 / 年限等魔法数字收敛
 /// 步长 60000ms = 1 分钟（cron 最小精度）；搜索上限 4 年（366 天闰年上限分钟数）。
 const CRON_STEP_MS : Int64 = 60000L
+
+///|
 const CRON_YEAR_LIMIT = 4
-const CRON_ITER_LIMIT : Int = CRON_YEAR_LIMIT * 366 * 24 * 60
+
+///|
+const CRON_ITER_LIMIT : Int32 = CRON_YEAR_LIMIT * 366 * 24 * 60
+
+///|
 const CRON_NO_MATCH_MSG = " 年内无匹配 cron: "
 
 ///|

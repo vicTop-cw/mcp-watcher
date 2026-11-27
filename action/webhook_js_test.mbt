@@ -12,6 +12,7 @@
 //    非产品重试循环（红线「无重试循环」约束的是产品路径）。
 // ============================================================================
 
+///|
 #cfg(target="js")
 extern "js" fn ffi_wh_test_setup(
   port_file : String,
@@ -20,10 +21,12 @@ extern "js" fn ffi_wh_test_setup(
 ) -> String =
   #| (portFile, logFile, respBody) => { const cp = process.getBuiltinModule("node:child_process"); const fs = process.getBuiltinModule("node:fs"); const script = 'const fs=require("node:fs"),http=require("node:http");const pf=process.argv[1],lf=process.argv[2],rb=process.argv[3];const srv=http.createServer((req,res)=>{const c=[];req.on("data",(d)=>c.push(d));req.on("end",()=>{const body=Buffer.concat(c).toString("utf8");fs.writeFileSync(lf,JSON.stringify({method:req.method,url:req.url,headers:req.headers,body:body}));res.writeHead(200,{"Content-Type":"text/plain"});res.end(rb);});});srv.listen(0,"127.0.0.1",()=>{fs.writeFileSync(pf,String(srv.address().port));});'; try { fs.unlinkSync(portFile); } catch (_e) {} try { fs.unlinkSync(logFile); } catch (_e) {} const child = cp.spawn(process.execPath, ["-e", script, portFile, logFile, respBody], { stdio: "ignore", detached: true, windowsHide: true }); try { child.unref(); } catch (_e) {} const start = Date.now(); while (Date.now() - start < 5000) { try { if (fs.existsSync(portFile)) { const p = fs.readFileSync(portFile, "utf8").trim(); if (p) { return JSON.stringify({ port: Number(p), pid: child.pid }); } } } catch (_e) {} const e2 = Date.now() + 15; while (Date.now() < e2) {} } return JSON.stringify({ ok: false, error: "timeout waiting for local server port" }); }
 
+///|
 #cfg(target="js")
 extern "js" fn ffi_wh_test_stop(pid : Int32) -> String =
   #| (pid) => { try { const cp = process.getBuiltinModule("node:child_process"); if (process.platform === "win32") { cp.execSync(`taskkill /F /T /PID ${Number(pid)}`, { stdio: "ignore" }); } else { process.kill(Number(pid), "SIGKILL"); } return "ok"; } catch (_e) { return String((_e && _e.message) || _e); } }
 
+///|
 #cfg(target="js")
 extern "js" fn ffi_wh_read_file(path : String) -> String =
   #| (p) => { try { return String(process.getBuiltinModule("node:fs").readFileSync(p, "utf8")); } catch (_e) { return ""; } }
@@ -38,9 +41,7 @@ fn wh_setup(
   resp_body : String,
 ) -> (Bool, Int32, Int32) {
   let out = ffi_wh_test_setup(port_file, log_file, resp_body)
-  let j = @json.parse(out) catch {
-    _ => @json.Json::string("")
-  }
+  let j = @json.parse(out) catch { _ => @json.Json::string("") }
   match j {
     { "port": Number(p, ..), "pid": Number(pid, ..), .. } =>
       (true, p.to_int(), pid.to_int())
@@ -74,16 +75,9 @@ test "webhook js e2e: POST 本地 server 成功并回读响应体" {
   assert_eq(o.stdout, "pong")
   // 对拍 server 实际收到的请求（单请求 → 单条 JSON）
   let text = ffi_wh_read_file(log_file)
-  let j = @json.parse(text) catch {
-    _ => @json.Json::string("")
-  }
+  let j = @json.parse(text) catch { _ => @json.Json::string("") }
   match j {
-    {
-      "method": String(m),
-      "url": String(u),
-      "body": String(b),
-      ..
-    } => {
+    { "method": String(m), "url": String(u), "body": String(b), .. } => {
       assert_eq(m, "POST")
       assert_true(u.contains("/hook"))
       assert_eq(b, "{\"n\":\"1\"}")
@@ -116,9 +110,7 @@ test "webhook js e2e: url/body 的 §7 占位符渲染进真实请求" {
   )
   assert_true(o.ok)
   let text = ffi_wh_read_file(log_file)
-  let j = @json.parse(text) catch {
-    _ => @json.Json::string("")
-  }
+  let j = @json.parse(text) catch { _ => @json.Json::string("") }
   match j {
     { "url": String(u), "body": String(b), .. } => {
       assert_eq(u, "/h/report.txt")
@@ -134,7 +126,13 @@ test "webhook js e2e: url/body 的 §7 占位符渲染进真实请求" {
 test "webhook js e2e: 连接被拒 → 可诊断 Err（ok=false，exit_code=-1）" {
   // 端口 1 在 127.0.0.1 上无监听 → 连接被拒
   let url = "http://127.0.0.1:1/nope"
-  let spec = @config.ActionSpec::new_webhook(url, Some("POST"), None, None, 1500)
+  let spec = @config.ActionSpec::new_webhook(
+    url,
+    Some("POST"),
+    None,
+    None,
+    1500,
+  )
   let o = @action.run_webhook_action(spec, mk_ev_wh("/tmp/a.txt"), ".", "w")
   assert_true(!o.ok)
   assert_eq(o.exit_code, -1)

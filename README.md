@@ -114,10 +114,10 @@ mcp-watcher 不是一个"通用的文件监控触发器"。它是面向 AI 工�
 
 - ✅ 产品定位与四大支柱（本文）
 - ✅ 详细设计决议 `workbuddy/plan/design-spec.md`、配置契约 `config-schema.md`、rx 依赖决策 `rx-mbt-dependency.md`、复用与测试规划 `reuse-and-test-plan.md`
-- ✅ **项目架构已落地**（本仓库包结构）：`config`/`watch`/`rule`/`action`/`ext`/`cron`/`scheduler`/`cmd/main` 核心包 + `index`/`sqlite` 工作区索引包（native 专属）；当前版本 **0.2.3**（`moon.mod` 与 `util/version.mbt::APP_VERSION` 同源），依赖 `vicTop-cw/RX-MBT@0.4.6` + `moonbitlang/async@0.22.9` + `moonbitlang/x@0.5.5`
-  - 门禁（2026-11-23 实测，全量脚本 `scripts/test_all.sh` 全绿）：`moon check --target native` **0 errors / 82 warnings**；`moon test` 的 native / js / wasm 三轨各 **292 本项目用例、failed: 0**；e2e `basic` 与 `deny` 均 `RESULT: PASS`。wasm-gc 仍因 RX-MBT `fs_*` 未绑定编译失败（依赖侧缺口），不作为当前交付目标。读数以本次实测为准，历史数字不引述为当前值。
-- ✅ 已完成：CLI 子命令（validate/start/status/run/reload/search/help）、TTL 生命周期动作、trash 物理回收（native，`.mcp-watcher-trash/<时间戳>/<name>` 可恢复）、产物加解密（复用 rx rhop AES-256-GCM，往返可还原）、command + ExecPolicy 白名单、双门禁 guard/acceptance（schema v1.1）、热重载（EP-01d/EP-02b）、internal 四 op（EP-01a）、mcp_tool_call stdio 桥（仅 js，EP-01c）、interval 触发源（EP-03b）、SQLite FTS5 工作区元数据索引 + `search` 只读检索（native）、双进程集成测试物料（`tests/harness/`）
-- 🚧 规划中 / 诚实降级：向量召回（embedding 列 P1 占位，当前恒空，见 `workbuddy/plan/vector-index-design.md`）、webhook 扩展位、wasm-gc 目标（依赖侧缺口）、CLI stop 子命令（P1）；js/wasm 的 trash 物理回收因无 `@fs.mkdir`/`@fs.rename` 符号，诚实返回"不支持"
+- ✅ **项目架构已落地**（本仓库包结构）：`config`/`watch`/`rule`/`action`/`ext`/`cron`/`scheduler`/`cmd/main` 核心包 + `index`/`sqlite` 工作区索引包（native 专属）；当前版本 **0.2.5**（`moon.mod` 与 `util/version.mbt::APP_VERSION` 同源），依赖 `vicTop-cw/RX-MBT@0.5.1` + `moonbitlang/async@0.22.11` + `moonbitlang/x@0.5.9`
+  - 门禁（2026-11-27 实测）：`moon check --target native/js/wasm` 三目标 **0 errors / 0 warnings**；`moon test` native **310 用例 / failed: 0**、js **210 用例 / failed: 0**、wasm **203 用例 / failed: 0**；`moon build --target native` 与 `--target wasm` 退出码均 0。e2e 双进程 harness（basic / deny）两场景 `RESULT: PASS`，退出后 pidfile 与就绪哨兵自动清理。读数以本次实测为准，历史数字不引述为当前值。
+- ✅ 已完成：CLI 子命令（validate/start/status/stop/run/reload/search/help，`start`/`stop` 为真实 pidfile + 进程存活检测 + 后台派生的完整实现）、TTL 生命周期动作、trash 物理回收（native，`.mcp-watcher-trash/<时间戳>/<name>` 可恢复）、产物加解密（复用 rx rhop AES-256-GCM，往返可还原）、command + ExecPolicy 白名单、双门禁 guard/acceptance（schema v1.1）、热重载（EP-01d/EP-02b）、internal 四 op（EP-01a）、mcp_tool_call stdio 桥（仅 js，EP-01c）、interval 触发源（EP-03b）、SQLite FTS5 工作区元数据索引 + `search` 只读检索（native）、双进程集成测试物料（`tests/harness/`）
+- 🚧 规划中 / 诚实降级：向量召回（embedding 列 P1 占位，当前恒空，见 `workbuddy/plan/vector-index-design.md`）、webhook 扩展位；js/wasm 的 trash 物理回收因无 `@fs.mkdir`/`@fs.rename` 符号，诚实返回"不支持"
 
 ---
 
@@ -128,14 +128,16 @@ moon build --target native cmd/main   # 只构建最终可执行文件；勿整�
 
 # 产物：_build/native/debug/build/cmd/main/main.exe
 ./_build/native/debug/build/cmd/main/main.exe validate --rules .mcp-watch.json      # 校验规则
-./_build/native/debug/build/cmd/main/main.exe run --rules .mcp-watch.json --watch-dir .   # 后台自治运行
-./_build/native/debug/build/cmd/main/main.exe status --rules .mcp-watch.json --watch-dir .   # 观测
+./_build/native/debug/build/cmd/main/main.exe start --rules .mcp-watch.json --watch-dir .   # 后台常驻（真实 pidfile）
+./_build/native/debug/build/cmd/main/main.exe run --rules .mcp-watch.json --watch-dir .   # 前台运行（Ctrl+C 结束）
+./_build/native/debug/build/cmd/main/main.exe status --rules .mcp-watch.json --watch-dir .   # 观测（存活检测）
+./_build/native/debug/build/cmd/main/main.exe stop --rules .mcp-watch.json --watch-dir .   # 停止守护进程并清理 pidfile
 ./_build/native/debug/build/cmd/main/main.exe reload --rules .mcp-watch.json        # 热重载
 ./_build/native/debug/build/cmd/main/main.exe search . --keyword "report"   # 索引检索（位置参数 watch_dir；需 index.enabled=true 且已建库）
 ```
 
 > 完整使用说明（规则文件写法、字段说明、双门禁配置、索引配置、FAQ）见 `USAGE.md`。
-> 已知限制：`stop` 子命令待实现（P1）；规则目录不在 `watch_dir` 内时 `run` 存在监控缺陷（见 `USAGE.md` §6.1）；`search` 仅 native 可用，且索引为 FTS5 元数据检索非向量检索。
+> 已知限制：规则目录不在 `watch_dir` 内时 `run` 存在监控缺陷（见 `USAGE.md` §6.1）；`search` 仅 native 可用，且索引为 FTS5 元数据检索非向量检索。
 
 ---
 

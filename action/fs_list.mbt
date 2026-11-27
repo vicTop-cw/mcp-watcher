@@ -25,9 +25,7 @@ pub fn list_dir_entries(dir : String) -> Array[String]? {
   if len == 0 {
     return None
   }
-  let parsed = @json.parse(@utf8.decode_lossy(raw)) catch {
-    _ => return None
-  }
+  let parsed = @json.parse(@utf8.decode_lossy(raw)) catch { _ => return None }
   let out : Array[String] = []
   match parsed {
     @json.Array(items) =>
@@ -104,11 +102,7 @@ fn walk_entries(
       return
     }
     let is_dir = name.has_suffix("/")
-    let bare = if is_dir {
-      name[0:name.length() - 1].to_owned()
-    } else {
-      name
-    }
+    let bare = if is_dir { name[0:name.length() - 1].to_owned() } else { name }
     if bare == "" {
       continue
     }

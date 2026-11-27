@@ -9,7 +9,13 @@
 
 ///|
 fn gk_ev() -> @watch.FsEvent {
-  @watch.FsEvent::new(@config.EventType::Create, "C:/tmp/guard.tmp", false, 0, 0)
+  @watch.FsEvent::new(
+    @config.EventType::Create,
+    "C:/tmp/guard.tmp",
+    false,
+    0,
+    0,
+  )
 }
 
 ///|

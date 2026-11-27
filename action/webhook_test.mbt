@@ -24,8 +24,8 @@ test "webhook_request_json: 构造与 HTTP 桥契约一致" {
   assert_eq(
     j,
     "{\"method\":\"POST\",\"url\":\"http://127.0.0.1:8090/hook\"," +
-      "\"headers\":{\"Content-Type\":\"application/json\"}," +
-      "\"body\":\"hi\",\"timeout\":3000}",
+    "\"headers\":{\"Content-Type\":\"application/json\"}," +
+    "\"body\":\"hi\",\"timeout\":3000}",
   )
 }
 
@@ -33,8 +33,7 @@ test "webhook_request_json: 构造与 HTTP 桥契约一致" {
 test "webhook_request_json: headers 缺省回退 {}，body 缺省空串" {
   let j = @action.webhook_request_json("http://x/y", "GET", None, None, 5000)
   assert_eq(
-    j,
-    "{\"method\":\"GET\",\"url\":\"http://x/y\",\"headers\":{},\"body\":\"\",\"timeout\":5000}",
+    j, "{\"method\":\"GET\",\"url\":\"http://x/y\",\"headers\":{},\"body\":\"\",\"timeout\":5000}",
   )
 }
 
@@ -72,14 +71,15 @@ test "webhook_backoff_delay_ms: 指数退避确定性且有界（8000 封顶）"
 ///|
 fn webhook_cfg_json(action_json : String) -> String {
   "{\"schema_version\":1,\"watch_id\":\"wh\",\"watch_dir\":\".\"," +
-    "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
-    "\"actions\":[" + action_json + "]}]}"
+  "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
+  "\"actions\":[" +
+  action_json +
+  "]}]}"
 }
 
 ///|
 test "loader: 解析完整 webhook 动作（url/method/headers/timeout/body）" {
-  let action =
-    "{\"type\":\"webhook\",\"url\":\"http://x/hook\",\"method\":\"GET\"," +
+  let action = "{\"type\":\"webhook\",\"url\":\"http://x/hook\",\"method\":\"GET\"," +
     "\"headers\":{\"K\":\"V\"},\"body\":\"b {file.name}\",\"timeout_ms\":1234}"
   match @config.Config::from_json(webhook_cfg_json(action)) {
     Ok(cfg) => {
@@ -153,8 +153,7 @@ test "loader: webhook method 缺省为 POST（schema §5 默认值）" {
 
 ///|
 test "loader: v1.0 command 动作向后兼容（不携带 webhook/mcp 新字段）" {
-  let json =
-    "{\"schema_version\":1,\"watch_id\":\"c\",\"watch_dir\":\".\"," +
+  let json = "{\"schema_version\":1,\"watch_id\":\"c\",\"watch_dir\":\".\"," +
     "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
     "\"actions\":[{\"type\":\"command\",\"cmd\":\"echo\",\"args\":[\"hi\"]}]}]}"
   match @config.Config::from_json(json) {

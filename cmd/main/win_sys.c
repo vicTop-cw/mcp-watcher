@@ -1,0 +1,64 @@
+// Windows 平台桥：为 start/stop/status 提供真实进程语义
+// - mw_exe_path：当前可执行文件绝对路径（UTF-8，兼容中文路径）
+// - mw_getpid：当前进程 PID
+// - mw_pid_alive：进程是否存活
+// - mw_pid_kill：终止进程（TerminateProcess）
+#include <moonbit.h>
+#include <windows.h>
+
+// 把 C 字符串复制为 MoonBit 拥有的 Bytes
+static moonbit_bytes_t utf8_to_bytes(const char* s, int32_t len) {
+    moonbit_bytes_t out = moonbit_make_bytes(len, 0);
+    if (len > 0) {
+        memcpy(out, s, (size_t)len);
+    }
+    return out;
+}
+
+// 当前可执行文件路径（宽字符 API -> UTF-8）
+moonbit_bytes_t mw_exe_path(void) {
+    wchar_t wbuf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(NULL, wbuf, (DWORD)(sizeof(wbuf) / sizeof(wchar_t)));
+    if (n == 0) {
+        return utf8_to_bytes("", 0);
+    }
+    char ubuf[MAX_PATH * 8];
+    int m = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, ubuf, (int)sizeof(ubuf), NULL, NULL);
+    if (m <= 0) {
+        return utf8_to_bytes("", 0);
+    }
+    return utf8_to_bytes(ubuf, (int32_t)m);
+}
+
+// 当前进程 PID
+int32_t mw_getpid(void) {
+    return (int32_t)GetCurrentProcessId();
+}
+
+// PID 是否存活（存活返回 1，否则 0）
+int32_t mw_pid_alive(int32_t pid) {
+    if (pid <= 0) {
+        return 0;
+    }
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (h == NULL) {
+        return 0;
+    }
+    DWORD w = WaitForSingleObject(h, 0);
+    CloseHandle(h);
+    return w == WAIT_TIMEOUT ? 1 : 0;
+}
+
+// 终止 PID（成功返回 1，失败 0）
+int32_t mw_pid_kill(int32_t pid) {
+    if (pid <= 0) {
+        return 0;
+    }
+    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (h == NULL) {
+        return 0;
+    }
+    BOOL ok = TerminateProcess(h, 0);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+}

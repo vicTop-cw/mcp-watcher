@@ -146,7 +146,9 @@ async test "生命周期事件真实上 EventBus：product.expired / product.des
   let bus = @action.new_lifecycle_bus()
   let events : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([])
   let seen : Ref[Array[String]] = Ref::Ref([])
-  let _ = bus.subscribe("product.*", fn(ev : @rx.TriggerEvent[@action.LifecycleEvent]) {
+  let _ = bus.subscribe("product.*", fn(
+    ev : @rx.TriggerEvent[@action.LifecycleEvent],
+  ) {
     seen.val.push(ev.payload.event_name())
   })
 
@@ -157,7 +159,7 @@ async test "生命周期事件真实上 EventBus：product.expired / product.des
   let (count, _remaining, expired_recs) = tracker.cleanup_expired(
     base,
     bus=Some(bus),
-    events=events,
+    events~,
   )
   assert_eq(count, 1)
   assert_eq(expired_recs[0].path, base + "/gone.tmp")
@@ -171,13 +173,13 @@ async test "生命周期事件真实上 EventBus：product.expired / product.des
   let src2 = base + "/gone2.tmp"
   let _ = write_sync(src2, "destroy me")
   let seen2 : Ref[Array[String]] = Ref::Ref([])
-  let _ = bus.subscribe("product.destroyed", fn(ev : @rx.TriggerEvent[@action.LifecycleEvent]) {
+  let _ = bus.subscribe("product.destroyed", fn(
+    ev : @rx.TriggerEvent[@action.LifecycleEvent],
+  ) {
     seen2.val.push(ev.payload.path)
   })
-  let t2 : @action.ProductTracker = {
-    records: [mk_expired(src2, 999L, 60)],
-  }
-  let (c2, _) = t2.sweep_expired_to_trash(base, bus=Some(bus), events=events)
+  let t2 : @action.ProductTracker = { records: [mk_expired(src2, 999L, 60)], }
+  let (c2, _) = t2.sweep_expired_to_trash(base, bus=Some(bus), events~)
   assert_eq(c2, 1)
   assert_eq(seen2.val.length(), 1)
   reset_dir(base)

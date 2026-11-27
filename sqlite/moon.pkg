@@ -1,16 +1,15 @@
 supported_targets = "native"
 
 import {
-  "moonbitlang/x/encoding" @encoding,
+  "moonbitlang/x/encoding",
   "moonbitlang/core/bench",
-  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/debug",
 }
 
 options(
-  "targets": {
-    "sqlite_js.mbt": [ "js" ],
-  },
+  // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
+  warnings: "-0029",
+  targets: { "sqlite_js.mbt": [ "js" ] },
   "native-stub": [ "stub.c" ],
-  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

@@ -3,6 +3,7 @@
 /// 约定：单节点操作在调用方提供的**事务**内完成（walk 分批事务、事件单事务）；
 ///   fts 同步与元数据同事务，保证原子一致。
 
+///|
 /// stat FFI 返回解析
 pub struct StatInfo {
   ok : Bool
@@ -12,15 +13,19 @@ pub struct StatInfo {
   ctime : Int64
 }
 
+///|
 #borrow(path)
 extern "C" fn index_list_dir(path : Bytes) -> Bytes = "moonbit_index_list_dir"
 
+///|
 #borrow(path)
 extern "C" fn index_stat(path : Bytes) -> Bytes = "moonbit_index_stat"
 
+///|
 #borrow(path)
 extern "C" fn index_mkdir(path : Bytes) -> Bytes = "moonbit_index_mkdir"
 
+///|
 /// 列目录（目录条目带 "/" 后缀）
 pub fn list_dir(path : String) -> Array[String] {
   let out : Array[String] = []
@@ -32,6 +37,7 @@ pub fn list_dir(path : String) -> Array[String] {
   parse_json_str_array(txt, out)
 }
 
+///|
 /// stat 路径
 pub fn stat_path(path : String) -> StatInfo? {
   let raw = index_stat(@utf8.encode(path))
@@ -39,9 +45,7 @@ pub fn stat_path(path : String) -> StatInfo? {
     return None
   }
   let txt = bytes_to_str(raw)
-  let j = @json.parse(txt) catch {
-    _ => return None
-  }
+  let j = @json.parse(txt) catch { _ => return None }
   match j {
     @json.Json::Object(map) => {
       if !get_bool(map, "ok") {
@@ -60,19 +64,21 @@ pub fn stat_path(path : String) -> StatInfo? {
   }
 }
 
+///|
 /// 递归创建目录（父目录不存在则创建）
 pub fn ensure_dir(path : String) -> Bool {
   let raw = index_mkdir(@utf8.encode(path))
   raw.length() > 0 && bytes_to_str(raw) == "{\"ok\":1}"
 }
 
+///|
 /// upsert 节点（已在事务内）；返回实际 rowid
 pub fn upsert_node(
   db : @sqlite.Database,
   path : String,
   rel_path : String,
   parent : String?,
-  depth : Int,
+  depth : Int32,
   node_type : String,
   size : Int64,
   mtime : Int64,
@@ -84,14 +90,21 @@ pub fn upsert_node(
   let mut rowid = 0L
   if old_rowid is Some(rowid_val) {
     let stmt = db.prepare(
-      "INSERT OR REPLACE INTO fs_nodes(rowid, path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT OR REPLACE INTO fs_nodes(rowid, path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     if stmt is Some(st0) {
       let st = st0
       let _ = st.bind(1, @sqlite.SqlValue::Int64(rowid_val))
       let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
       let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(rel_path)))
-      let _ = st.bind(4, if parent is Some(p) { @sqlite.SqlValue::Text(@utf8.encode(p)) } else { @sqlite.SqlValue::Null })
+      let _ = st.bind(
+        4,
+        if parent is Some(p) {
+          @sqlite.SqlValue::Text(@utf8.encode(p))
+        } else {
+          @sqlite.SqlValue::Null
+        },
+      )
       let _ = st.bind(5, @sqlite.SqlValue::Int(depth))
       let _ = st.bind(6, @sqlite.SqlValue::Text(@utf8.encode(node_type)))
       let _ = st.bind(7, @sqlite.SqlValue::Int64(size))
@@ -105,13 +118,20 @@ pub fn upsert_node(
     fts_upsert(db, rowid, path, rel_path)
   } else {
     let stmt = db.prepare(
-      "INSERT INTO fs_nodes(path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO fs_nodes(path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     if stmt is Some(st0) {
       let st = st0
       let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
       let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(rel_path)))
-      let _ = st.bind(3, if parent is Some(p) { @sqlite.SqlValue::Text(@utf8.encode(p)) } else { @sqlite.SqlValue::Null })
+      let _ = st.bind(
+        3,
+        if parent is Some(p) {
+          @sqlite.SqlValue::Text(@utf8.encode(p))
+        } else {
+          @sqlite.SqlValue::Null
+        },
+      )
       let _ = st.bind(4, @sqlite.SqlValue::Int(depth))
       let _ = st.bind(5, @sqlite.SqlValue::Text(@utf8.encode(node_type)))
       let _ = st.bind(6, @sqlite.SqlValue::Int64(size))
@@ -127,6 +147,7 @@ pub fn upsert_node(
   rowid
 }
 
+///|
 /// 按 path 查 rowid
 fn rowid_of(db : @sqlite.Database, path : String) -> Int64? {
   let stmt = db.prepare("SELECT rowid FROM fs_nodes WHERE path = ?")
@@ -149,6 +170,7 @@ fn rowid_of(db : @sqlite.Database, path : String) -> Int64? {
   }
 }
 
+///|
 /// upsert 文件/目录（自动 stat；目录已存在则只刷新元数据）
 pub fn upsert_path(
   db : @sqlite.Database,
@@ -170,7 +192,16 @@ pub fn upsert_path(
       let ty = if i.is_dir { "dir" } else { "file" }
       let ext = if i.is_dir { "" } else { ext_of(path) }
       let _ = upsert_node(
-        db, path, rel, parent, depth, ty, i.size, i.mtime, i.ctime, ext
+        db,
+        path,
+        rel,
+        parent,
+        depth,
+        ty,
+        i.size,
+        i.mtime,
+        i.ctime,
+        ext,
       )
       // 目录：子文件夹内嵌补扫（§5.3）
       if i.is_dir {
@@ -180,13 +211,16 @@ pub fn upsert_path(
   }
 }
 
+///|
 /// 删除节点（级联子树）；已在事务内
 pub fn delete_path(db : @sqlite.Database, path : String) -> Unit {
   let rows = select_rows_under(db, path)
   for r in rows {
     fts_delete(db, r)
   }
-  let stmt = db.prepare("DELETE FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'")
+  let stmt = db.prepare(
+    "DELETE FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'",
+  )
   if stmt is Some(st0) {
     let st = st0
     let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
@@ -196,6 +230,7 @@ pub fn delete_path(db : @sqlite.Database, path : String) -> Unit {
   }
 }
 
+///|
 /// rename 单事务原子迁移（§3.5）：调用方已 BEGIN，本函数不自行提交
 pub fn rename_node(
   db : @sqlite.Database,
@@ -223,14 +258,19 @@ pub fn rename_node(
     let new_parent = parent_of(newp)
     let new_rel = rel_of(watch_dir, newp)
     let new_depth = depth + delta
-    let stmt = db.prepare("UPDATE fs_nodes SET path = ?, parent = ?, rel_path = ?, depth = ? WHERE path = ?")
+    let stmt = db.prepare(
+      "UPDATE fs_nodes SET path = ?, parent = ?, rel_path = ?, depth = ? WHERE path = ?",
+    )
     if stmt is Some(st0) {
       let st = st0
       let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(newp)))
-      let _ = st.bind(2, match new_parent {
-        Some(p) => @sqlite.SqlValue::Text(@utf8.encode(p))
-        None => @sqlite.SqlValue::Null
-      })
+      let _ = st.bind(
+        2,
+        match new_parent {
+          Some(p) => @sqlite.SqlValue::Text(@utf8.encode(p))
+          None => @sqlite.SqlValue::Null
+        },
+      )
       let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(new_rel)))
       let _ = st.bind(4, @sqlite.SqlValue::Int(new_depth))
       let _ = st.bind(5, @sqlite.SqlValue::Text(@utf8.encode(oldp)))
@@ -246,6 +286,7 @@ pub fn rename_node(
   }
 }
 
+///|
 /// 子树补扫（目录 create / 事件内嵌）；已在事务内
 fn walk_subtree(
   db : @sqlite.Database,
@@ -254,7 +295,7 @@ fn walk_subtree(
   watch_dir : String,
   dir : String,
   rel : String,
-  depth : Int,
+  depth : Int32,
 ) -> Unit {
   let items = list_dir(dir)
   for item in items {
@@ -272,7 +313,16 @@ fn walk_subtree(
         let ty = if i.is_dir { "dir" } else { "file" }
         let ext = if i.is_dir { "" } else { ext_of(child) }
         let _ = upsert_node(
-          db, child, child_rel, Some(dir), depth + 1, ty, i.size, i.mtime, i.ctime, ext
+          db,
+          child,
+          child_rel,
+          Some(dir),
+          depth + 1,
+          ty,
+          i.size,
+          i.mtime,
+          i.ctime,
+          ext,
         )
         if i.is_dir {
           walk_subtree(db, cfg, db_path, watch_dir, child, child_rel, depth + 1)
@@ -282,6 +332,7 @@ fn walk_subtree(
   }
 }
 
+///|
 /// 相对 watch_dir 的路径（watch_dir 自身为 "."）
 pub fn rel_of(watch_dir : String, path : String) -> String {
   let w = normalize_slash(watch_dir)
@@ -298,43 +349,42 @@ pub fn rel_of(watch_dir : String, path : String) -> String {
   p
 }
 
+///|
 /// 父目录路径（根返回 None）
 fn parent_of(path : String) -> String? {
   let p = normalize_slash(path)
   let idx = p.rev_find("/")
   match idx {
     None => None
-    Some(i) => {
-      if i <= 0 {
-        None
-      } else {
-        Some(p[0:i].to_owned())
-      }
-    }
+    Some(i) => if i <= 0 { None } else { Some(p[0:i].to_owned()) }
   }
 }
 
+///|
 /// 小写扩展名（不含点；dir 调用方置 "")
 fn ext_of(path : String) -> String {
   let leaf = path_leaf(path)
   let idx = leaf.rev_find(".")
   match idx {
     None => ""
-    Some(i) => {
+    Some(i) =>
       if i == 0 {
         ""
       } else {
         leaf[i + 1:leaf.length()].to_owned().to_lower()
       }
-    }
   }
 }
 
+///|
 /// 受影响行（自身 + 子树）：(path, rel_path, depth)
-fn select_under_rows(db : @sqlite.Database, path : String) -> Array[(String, String, Int)] {
-  let out : Array[(String, String, Int)] = []
+fn select_under_rows(
+  db : @sqlite.Database,
+  path : String,
+) -> Array[(String, String, Int32)] {
+  let out : Array[(String, String, Int32)] = []
   let stmt = db.prepare(
-    "SELECT path, rel_path, depth FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%' ORDER BY depth"
+    "SELECT path, rel_path, depth FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%' ORDER BY depth",
   )
   if stmt is Some(st0) {
     let st = st0
@@ -354,11 +404,12 @@ fn select_under_rows(db : @sqlite.Database, path : String) -> Array[(String, Str
   out
 }
 
+///|
 /// 受影响 rowid（delete 用）
 fn select_rows_under(db : @sqlite.Database, path : String) -> Array[Int64] {
   let out : Array[Int64] = []
   let stmt = db.prepare(
-    "SELECT rowid FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'"
+    "SELECT rowid FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'",
   )
   if stmt is Some(st0) {
     let st = st0
@@ -376,10 +427,19 @@ fn select_rows_under(db : @sqlite.Database, path : String) -> Array[Int64] {
   out
 }
 
+///|
 /// fts 同步（contentless：显式 INSERT OR REPLACE / DELETE）
-fn fts_upsert(db : @sqlite.Database, rowid : Int64, path : String, rel : String) -> Unit {
+fn fts_upsert(
+  db : @sqlite.Database,
+  rowid : Int64,
+  path : String,
+  rel : String,
+) -> Unit {
+  if !fts_searchable(db) {
+    return
+  }
   let stmt = db.prepare(
-    "INSERT OR REPLACE INTO fs_fts(rowid, path, name, rel_path) VALUES(?, ?, ?, ?)"
+    "INSERT OR REPLACE INTO fs_fts(rowid, path, name, rel_path) VALUES(?, ?, ?, ?)",
   )
   if stmt is Some(st0) {
     let st = st0
@@ -392,7 +452,11 @@ fn fts_upsert(db : @sqlite.Database, rowid : Int64, path : String, rel : String)
   }
 }
 
+///|
 fn fts_delete(db : @sqlite.Database, rowid : Int64) -> Unit {
+  if !fts_searchable(db) {
+    return
+  }
   let stmt = db.prepare("DELETE FROM fs_fts WHERE rowid = ?")
   if stmt is Some(st0) {
     let st = st0
@@ -402,6 +466,7 @@ fn fts_delete(db : @sqlite.Database, rowid : Int64) -> Unit {
   }
 }
 
+///|
 /// 解析 FFI JSON
 fn get_bool(m : Map[String, @json.Json], key : String) -> Bool {
   match m.get(key) {
@@ -413,6 +478,7 @@ fn get_bool(m : Map[String, @json.Json], key : String) -> Bool {
   }
 }
 
+///|
 fn get_int(m : Map[String, @json.Json], key : String) -> Int64 {
   match m.get(key) {
     Some(@json.Json::Number(n, ..)) => n.to_int64()
@@ -420,10 +486,9 @@ fn get_int(m : Map[String, @json.Json], key : String) -> Int64 {
   }
 }
 
+///|
 fn parse_json_str_array(txt : String, out : Array[String]) -> Array[String] {
-  let j = @json.parse(txt) catch {
-    _ => return out
-  }
+  let j = @json.parse(txt) catch { _ => return out }
   match j {
     @json.Json::Array(arr) =>
       for item in arr {
@@ -437,6 +502,7 @@ fn parse_json_str_array(txt : String, out : Array[String]) -> Array[String] {
   out
 }
 
+///|
 /// Bytes -> UTF-8 String（action 包同款解码）
 fn bytes_to_str(b : Bytes) -> String {
   @utf8.decode_lossy(b)

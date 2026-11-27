@@ -35,36 +35,30 @@ pub fn mcp_call_request(
   method_name : String,
   params_json : String?,
 ) -> (Int32, String)? {
-  let default_init =
-    "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}," +
+  let default_init = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}," +
     "\"clientInfo\":{\"name\":\"mcp-watcher\",\"version\":\"" +
     @util.APP_VERSION +
     "\"}}"
   let params = match (method_name, params_json) {
     ("initialize", None) => default_init
     (_, Some(p)) => p
-    _ =>
-      if method_name == "tools/call" {
-        return None
-      } else {
-        "{}"
-      }
+    _ => if method_name == "tools/call" { return None } else { "{}" }
   }
-  let j = @json.parse(params) catch {
-    _ => return None
-  }
+  let j = @json.parse(params) catch { _ => return None }
   match j {
     Object(_m) =>
-      Some((
-        request_id,
-        "{\"jsonrpc\":\"2.0\",\"id\":" +
+      Some(
+        (
+          request_id,
+          "{\"jsonrpc\":\"2.0\",\"id\":" +
           request_id.to_string() +
           ",\"method\":\"" +
           escape_json_string(method_name) +
           "\",\"params\":" +
           params +
           "}",
-      ))
+        ),
+      )
     _ => None
   }
 }
@@ -74,9 +68,7 @@ pub fn mcp_call_request(
 ///
 /// server 日志混杂时按 id 精确匹配；notification（无 id）永不匹配。
 pub fn mcp_response_matches(line : String, request_id : Int32) -> Bool {
-  let j = @json.parse(line) catch {
-    _ => return false
-  }
+  let j = @json.parse(line) catch { _ => return false }
   match j {
     { "id": Number(id, ..), .. } => id.to_int() == request_id
     _ => false
@@ -91,9 +83,7 @@ pub fn mcp_response_matches(line : String, request_id : Int32) -> Bool {
 ///   - 匹配但两者皆无 → Some("")（哨兵：成功但空结果）
 ///   - 非 JSON / id 不匹配 → None
 pub fn mcp_parse_response(line : String, request_id~ : Int32 = 1) -> String? {
-  let j = @json.parse(line) catch {
-    _ => return None
-  }
+  let j = @json.parse(line) catch { _ => return None }
   match j {
     { "id": Number(id, ..), .. } if id.to_int() == request_id =>
       match j {
@@ -112,7 +102,10 @@ pub fn mcp_parse_response(line : String, request_id~ : Int32 = 1) -> String? {
 /// 入参 req_json：{"argv":[...],"initialize":"帧","initialized":"帧","call":"帧"}
 /// 出参：{"ok":true,"result":"..."} / {"ok":false,"error":"..."}
 #cfg(target="js")
-extern "js" fn ffi_mcp_stdin_stdout(req_json : String, timeout_ms : Int32) -> String =
+extern "js" fn ffi_mcp_stdin_stdout(
+  req_json : String,
+  timeout_ms : Int32,
+) -> String =
   #| (reqJson, timeout) => { const cp = process.getBuiltinModule("node:child_process"); const req = JSON.parse(String(reqJson)); const argv = Array.isArray(req.argv) ? req.argv.map(String) : []; if (!argv.length) { return JSON.stringify({ ok: false, error: "mcp argv empty" }); } const stdin = String(req.initialize) + "\n" + String(req.initialized) + "\n" + String(req.call) + "\n"; let res; try { res = cp.spawnSync(argv[0], argv.slice(1), { input: stdin, timeout: Number(timeout), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }); } catch (e) { return JSON.stringify({ ok: false, error: "mcp spawn 失败: " + String((e && e.message) || e) }); } const out = String(res.stdout || ""); let initResp = null, callResp = null; for (const line of out.split("\n")) { const t = line.trim(); if (!t) continue; let m; try { m = JSON.parse(t); } catch (e) { continue; } if (m && m.id === 1) { initResp = m; } else if (m && m.id === 2) { callResp = m; } } if (callResp) { if (callResp.error) { return JSON.stringify({ ok: false, error: "mcp 协议错误: " + (callResp.error.message || "unknown") }); } return JSON.stringify({ ok: true, result: callResp.result === undefined ? "" : JSON.stringify(callResp.result) }); } if (initResp && initResp.error) { return JSON.stringify({ ok: false, error: "mcp initialize 错误: " + (initResp.error.message || "unknown") }); } if (res.error) { return JSON.stringify({ ok: false, error: "mcp timeout: " + String((res.error && res.error.message) || res.error) }); } return JSON.stringify({ ok: false, error: "mcp 无回执（超时或 server 未响应）" }); }
 
 ///|
@@ -164,18 +157,14 @@ pub fn run_mcp_action(
       -1,
       "",
       "mcp_tool_call transport=" +
-        transport +
-        " 未实现（v1.0 仅实现 stdio；sse/http 待后续 EP）",
+      transport +
+      " 未实现（v1.0 仅实现 stdio；sse/http 待后续 EP）",
     )
   }
   // 2) 诚实降级：非 js 目标无同步 stdio spawn 原语
   if !mcp_stdio_available() {
     return ActionOutcome::new(
-      "mcp_tool_call",
-      false,
-      -1,
-      "",
-      "mcp_tool_call stdio 传输当前目标不可用（wasm/native 无同步 stdio spawn 原语）：已诚实降级，不伪装成功",
+      "mcp_tool_call", false, -1, "", "mcp_tool_call stdio 传输当前目标不可用（wasm/native 无同步 stdio spawn 原语）：已诚实降级，不伪装成功",
     )
   }
   // 3) 必填字段
@@ -208,7 +197,9 @@ pub fn run_mcp_action(
     Some(a) => a
     None => "{}"
   }
-  let (args_rendered, warns_a) = render_placeholders(args_raw, ev, watch_dir, watch_id)
+  let (args_rendered, warns_a) = render_placeholders(
+    args_raw, ev, watch_dir, watch_id,
+  )
   for w in warns_a {
     println("[warn] " + w)
   }
@@ -255,13 +246,13 @@ pub fn run_mcp_action(
       )
   }
   let notif_frame = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
-  let params =
-    "{\"name\":\"" +
+  let params = "{\"name\":\"" +
     escape_json_string(tool) +
     "\",\"arguments\":" +
     args_rendered +
     "}"
-  let (_rid2, call_frame) = match mcp_call_request(2, "tools/call", Some(params)) {
+  let (_rid2, call_frame) = match
+    mcp_call_request(2, "tools/call", Some(params)) {
     Some(t) => t
     None =>
       return ActionOutcome::new(
@@ -277,8 +268,7 @@ pub fn run_mcp_action(
   let argv_json = @json.Json::stringify(
     @json.Json::array(argv.map(fn(a) { @json.Json::string(a) })),
   )
-  let req_json =
-    "{\"argv\":" +
+  let req_json = "{\"argv\":" +
     argv_json +
     ",\"initialize\":\"" +
     escape_json_string(init_frame) +
@@ -293,7 +283,11 @@ pub fn run_mcp_action(
   let j = @json.parse(out) catch {
     _ =>
       return ActionOutcome::new(
-        "mcp_tool_call", false, -1, "", "mcp 桥响应解析失败: " + out,
+        "mcp_tool_call",
+        false,
+        -1,
+        "",
+        "mcp 桥响应解析失败: " + out,
       )
   }
   match j {
@@ -301,11 +295,19 @@ pub fn run_mcp_action(
       ActionOutcome::new("mcp_tool_call", true, 0, r, "")
     { "ok": False, "error": String(e), .. } =>
       ActionOutcome::new(
-        "mcp_tool_call", false, -1, "", "mcp 工具调用失败: " + e,
+        "mcp_tool_call",
+        false,
+        -1,
+        "",
+        "mcp 工具调用失败: " + e,
       )
     _ =>
       ActionOutcome::new(
-        "mcp_tool_call", false, -1, "", "mcp 桥响应结构意外: " + out,
+        "mcp_tool_call",
+        false,
+        -1,
+        "",
+        "mcp 桥响应结构意外: " + out,
       )
   }
 }

@@ -5,11 +5,16 @@
 ///   2. 索引库自身（db_path 及其 -wal/-shm 伴生文件）——防自噬
 ///   3. 配置 include/exclude glob（与内置取并集；include 非空时作为白名单）
 
+///|
 /// 内置排除目录名（精确匹配目录末段，任意层级）
 fn builtin_excluded_name(name : String) -> Bool {
-  name == ".mcp-watcher-trash" || name == ".git" || name == "node_modules" || name == "temp"
+  name == ".mcp-watcher-trash" ||
+  name == ".git" ||
+  name == "node_modules" ||
+  name == "temp"
 }
 
+///|
 /// path 是否在 base 之下（base 自身不算；dir 语义，路径均规范化）
 pub fn path_under(base : String, path : String) -> Bool {
   let b = normalize_slash(base)
@@ -20,6 +25,7 @@ pub fn path_under(base : String, path : String) -> Bool {
   p[0:b.length()].to_owned() == b && p[b.length()] == '/'
 }
 
+///|
 /// 判断是否跳过（walk 与事件补扫共用）
 pub fn should_skip(
   cfg : @config.IndexConfig,
@@ -65,6 +71,7 @@ pub fn should_skip(
   false
 }
 
+///|
 /// 路径级 glob（* 单段、** 跨段、? 单字符；复制 util/glob 语义避免包耦合）
 pub fn glob_match(pattern : String, name : String) -> Bool {
   let pat = normalize_slash(pattern)
@@ -74,6 +81,7 @@ pub fn glob_match(pattern : String, name : String) -> Bool {
   match_globs(ps, 0, ss, 0)
 }
 
+///|
 fn split_slash(p : String) -> Array[String] {
   let out : Array[String] = []
   let mut start = 0
@@ -93,7 +101,13 @@ fn split_slash(p : String) -> Array[String] {
   out
 }
 
-fn match_globs(ps : Array[String], pi : Int, ss : Array[String], si : Int) -> Bool {
+///|
+fn match_globs(
+  ps : Array[String],
+  pi : Int32,
+  ss : Array[String],
+  si : Int32,
+) -> Bool {
   // 模式耗尽：文本也必须耗尽（除非模式以 ** 结尾并匹配剩余）
   if pi >= ps.length() {
     return si >= ss.length()
@@ -119,12 +133,14 @@ fn match_globs(ps : Array[String], pi : Int, ss : Array[String], si : Int) -> Bo
   match_globs(ps, pi + 1, ss, si + 1)
 }
 
+///|
 /// 段内通配：* 任意字符序列（段内）、? 单字符
 fn segment_match(pat : String, seg : String) -> Bool {
   seg_match(pat, 0, seg, 0)
 }
 
-fn seg_match(p : String, pi : Int, s : String, si : Int) -> Bool {
+///|
+fn seg_match(p : String, pi : Int32, s : String, si : Int32) -> Bool {
   if pi >= p.length() {
     return si >= s.length()
   }

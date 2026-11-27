@@ -36,9 +36,13 @@ test "webhook native: run_action 的 webhook 分支返回 Err（诚实降级）"
     1000,
   )
   let policy = @action.build_policy([])
-  let logging : @config.LoggingConfig =
-    { enabled: false, log_dir: "", log_file: "mcp-watcher.log", }
-  match @action.run_action(spec, mk_ev_whn("/tmp/a.txt"), policy, logging, ".") {
+  let logging : @config.LoggingConfig = {
+    enabled: false,
+    log_dir: "",
+    log_file: "mcp-watcher.log",
+  }
+  match
+    @action.run_action(spec, mk_ev_whn("/tmp/a.txt"), policy, logging, ".") {
     Ok(_) => assert_true(false)
     Err(e) => assert_true(e.contains("webhook"))
   }

@@ -11,7 +11,7 @@
 
 ///|
 fn quiet_acc() -> @config.LoggingConfig {
-  { enabled: false, log_dir: "", log_file: "mcp-watcher.log" }
+  { enabled: false, log_dir: "", log_file: "mcp-watcher.log", }
 }
 
 ///|
@@ -132,7 +132,12 @@ test "run_command_action: nonzero exit recovers real code with acceptance" {
     None,
     Some(@config.AcceptanceSpec::new(0, [], [], [], None)),
   )
-  let outcome2 = @action.run_command_action(spec2, mk_ev_acc(), policy, "C:/tmp")
+  let outcome2 = @action.run_command_action(
+    spec2,
+    mk_ev_acc(),
+    policy,
+    "C:/tmp",
+  )
   assert_eq(outcome2.exit_code, 1)
   assert_false(outcome2.accepted)
 }

@@ -55,7 +55,7 @@ pub(all) struct CliArgs {
   /// mtime 上限（Unix 秒，0 = 不限）
   mtime_before : Int64
   /// 结果上限（默认 100）
-  limit : Int
+  limit : Int32
   /// 输出格式："text" / "jsonl"
   format : String
   /// 显式索引库路径（缺省从配置读取）
@@ -146,10 +146,14 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
       ready = argv[i.val + 1]
       i.val = i.val + 2
     } else if a == "--stop-after" && i.val + 1 < argv.length() {
-      stop_after = @string.parse_int64(argv[i.val + 1]) catch { _ => NO_OVERRIDE }
+      stop_after = @string.parse_int64(argv[i.val + 1]) catch {
+        _ => NO_OVERRIDE
+      }
       i.val = i.val + 2
     } else if a == "--debounce-ms" && i.val + 1 < argv.length() {
-      debounce_ms = @string.parse_int64(argv[i.val + 1]) catch { _ => NO_OVERRIDE }
+      debounce_ms = @string.parse_int64(argv[i.val + 1]) catch {
+        _ => NO_OVERRIDE
+      }
       i.val = i.val + 2
     } else if a == "--once" {
       once = true
@@ -170,10 +174,14 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
       max_size = @string.parse_int64(argv[i.val + 1]) catch { _ => max_size }
       i.val = i.val + 2
     } else if a == "--mtime-after" && i.val + 1 < argv.length() {
-      mtime_after = @string.parse_int64(argv[i.val + 1]) catch { _ => mtime_after }
+      mtime_after = @string.parse_int64(argv[i.val + 1]) catch {
+        _ => mtime_after
+      }
       i.val = i.val + 2
     } else if a == "--mtime-before" && i.val + 1 < argv.length() {
-      mtime_before = @string.parse_int64(argv[i.val + 1]) catch { _ => mtime_before }
+      mtime_before = @string.parse_int64(argv[i.val + 1]) catch {
+        _ => mtime_before
+      }
       i.val = i.val + 2
     } else if a == "--limit" && i.val + 1 < argv.length() {
       limit = @string.parse_int(argv[i.val + 1]) catch { _ => limit }
@@ -360,6 +368,27 @@ pub fn tracker_file_path(watch_dir : String) -> String {
 /// test-mode 下把结果写 JSONL；非 test-mode 走标准输出。
 pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   @rx.install_real_clock()
+  // 守护进程自注册 pidfile：start 依赖它确认拉起结果，stop/status 依赖它
+  // 判断进程真实存活（此前用时间戳占位，导致 stop 无法工作）。
+  let self_pid = current_pid()
+  let self_pidfile = if cfg.watch_dir == "" {
+    ""
+  } else {
+    pidfile_path(cfg.watch_dir)
+  }
+  if self_pidfile != "" {
+    match write_file(self_pidfile, pidfile_content(cfg.watch_id, self_pid)) {
+      Ok(_) =>
+        println(
+          "  pidfile  ：" +
+          self_pidfile +
+          "（pid=" +
+          self_pid.to_string() +
+          "）",
+        )
+      Err(e) => println("  ⚠ pidfile 写入失败：" + e)
+    }
+  }
   let bus : @rx.EventBus[@watch.FsEvent] = @rx.EventBus::new()
   let log : Ref[Array[String]] = Ref::Ref([])
   let records : Ref[Array[@scheduler.ExecRecord]] = Ref::Ref([])
@@ -368,7 +397,10 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   // paused 门控共享给 watch 订阅）；EP-01d：共享规则表（热切换）
   let rules_ref = Ref::Ref(cfg.rules)
   let state = @scheduler.WatcherState::new(
-    args.rules, cfg.watch_id, cfg.watch_dir, rules_ref=Some(rules_ref),
+    args.rules,
+    cfg.watch_id,
+    cfg.watch_dir,
+    rules_ref=Some(rules_ref),
   )
   let reg = @scheduler.build_internal_registry(state)
   // EP-02b：已挂账 id 集——热重载增量重挂的差集依据
@@ -396,7 +428,7 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     attached_ids=Some(attached_ids),
     tracked=tracker_ref,
     lifecycle_bus=Some(lifecycle_bus),
-    lifecycle_events=lifecycle_events,
+    lifecycle_events~,
   )
   println("  已注册订阅：" + n.to_string())
 
@@ -433,7 +465,7 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         attached_ids=Some(attached_ids),
         tracked=tracker_ref,
         lifecycle_bus=Some(lifecycle_bus),
-        lifecycle_events=lifecycle_events,
+        lifecycle_events~,
       )
       println(
         "[reload] 新增规则订阅：" +
@@ -443,7 +475,11 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     }
   }
   let nrl = @scheduler.attach_rules_file_reload(
-    bus, state, reg, reload_window, log,
+    bus,
+    state,
+    reg,
+    reload_window,
+    log,
     on_rules_swapped=Some(reattach),
   )
   println("  rules_file 热重载订阅：" + nrl.to_string())
@@ -455,9 +491,11 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   let index_handle : Ref[@index.IndexHandle?] = Ref::Ref(None)
   if cfg.index.enabled {
     match @index.open_index(cfg.watch_dir, cfg.index, false) {
-      Err(e) => {
-        println("  [index] 建库失败（旁路降级，不影响规则监控）：" + e)
-      }
+      Err(e) =>
+        println(
+          "  [index] 建库失败（旁路降级，不影响规则监控）：" +
+          e,
+        )
       Ok(h) => {
         index_handle.val = Some(h)
         for l in @index.status_lines(h) {
@@ -503,11 +541,10 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
             args.stop_after.to_string() +
             "，退出",
           )
-          // 优雅退出：刷新（append_file 已是同步写）、删除就绪哨兵、终止进程
+          // 优雅退出：刷新（append_file 已是同步写）、清理自身运行时状态
+          // （就绪哨兵 + pidfile）、终止进程
           // rx watch 订阅无法从外部停止，必须进程级退出
-          if args.ready != "" {
-            let _ = @mon.fs_remove(args.ready)
-          }
+          cleanup_self_state(self_pidfile, self_pid, args.ready)
           exit_process(EXIT_SUCCESS)
         }
       }
@@ -531,11 +568,16 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     let rules_dir = @scheduler.rules_file_dir(args.rules)
     if !@scheduler.dir_covers(cfg.watch_dir, rules_dir) {
       roots.push(rules_dir)
-      println("  规则文件在主监控目录外，已并入监控根：" + rules_dir)
+      println(
+        "  规则文件在主监控目录外，已并入监控根：" +
+        rules_dir,
+      )
     }
     let _ = group.spawn(async fn() {
       @watch.spawn_watch_task_multi(
-        roots, cfg.recursive, bus,
+        roots,
+        cfg.recursive,
+        bus,
         debounce_ms=cfg.debounce_ms.to_int64(),
         paused=state.paused,
       )
@@ -568,9 +610,50 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     })
     // 等待任务完成（stop-after 触发时，watch 任务会自然结束）
   })
-  // 退出前删除就绪哨兵文件
-  if args.ready != "" {
-    let _ = @mon.fs_remove(args.ready)
+  // 退出前清理本进程的运行时状态（就绪哨兵 + 仅指向自身的 pidfile）
+  cleanup_self_state(self_pidfile, self_pid, args.ready)
+}
+
+///|
+/// 退出前清理本进程写入的运行时状态
+///
+/// - 就绪哨兵：存在即删；
+/// - pidfile：仅当内容中的 pid 仍等于本进程时才删（避免误删新实例登记的
+///   记录——交替启动/停止时存在竞态窗口）。
+///
+/// 两条退出路径（stop-after 进程级退出、任务自然结束）都必须调用它，
+/// 否则 test-mode 下 pidfile 会残留在 watch_dir 里，让下次 `status` 显示
+/// 「陈旧残留」、`start` 需要额外自愈。
+fn cleanup_self_state(
+  self_pidfile : String,
+  self_pid : Int32,
+  ready : String,
+) -> Unit {
+  if ready != "" {
+    let _ = @mon.fs_remove(ready)
+  }
+  if self_pidfile != "" {
+    if file_exists(self_pidfile) {
+      let own = match read_file(self_pidfile) {
+        Ok(c) => pidfile_owned_by(c, self_pid)
+        Err(_) => false
+      }
+      if own {
+        remove_file_quiet(self_pidfile)
+      }
+    }
+  }
+}
+
+///|
+/// 判断 pidfile 内容是否仍归属指定 pid
+///
+/// 用于清理时的**防误删**判定：解析失败、字段缺失、pid 不等一律视为不归属
+/// （保留文件，交由 `status` / `start` 的陈旧残留自愈逻辑处理）。
+fn pidfile_owned_by(content : String, pid : Int32) -> Bool {
+  match parse_pidfile(content) {
+    Ok(info) => info.pid == pid
+    Err(_) => false
   }
 }
 
@@ -647,6 +730,52 @@ pub fn file_exists(path : String) -> Bool {
 }
 
 // ============================================================================
+// 平台桥（Windows）：真实 exe 路径 / pid / 进程存活与终止
+// ============================================================================
+
+///|
+extern "C" fn mw_exe_path_bytes() -> Bytes = "mw_exe_path"
+
+///|
+extern "C" fn mw_getpid_impl() -> Int32 = "mw_getpid"
+
+///|
+extern "C" fn mw_pid_alive_impl(pid : Int32) -> Int32 = "mw_pid_alive"
+
+///|
+extern "C" fn mw_pid_kill_impl(pid : Int32) -> Int32 = "mw_pid_kill"
+
+///|
+/// 当前可执行文件绝对路径（UTF-8）
+pub fn current_exe_path() -> String {
+  @utf8.decode_lossy(mw_exe_path_bytes())
+}
+
+///|
+/// 当前进程 PID
+pub fn current_pid() -> Int32 {
+  mw_getpid_impl()
+}
+
+///|
+/// PID 是否存活
+pub fn pid_alive(pid : Int32) -> Bool {
+  pid > 0 && mw_pid_alive_impl(pid) == 1
+}
+
+///|
+/// 终止 PID（返回是否成功）
+pub fn pid_kill(pid : Int32) -> Bool {
+  pid > 0 && mw_pid_kill_impl(pid) == 1
+}
+
+///|
+/// 删除文件（忽略不存在）
+pub fn remove_file_quiet(path : String) -> Unit {
+  let _ = @mon.fs_remove(path)
+}
+
+// ============================================================================
 // 子命令实现
 // ============================================================================
 
@@ -666,7 +795,11 @@ async fn main {
     "status" => cmd_status(args)
     "stop" => cmd_stop(args)
     "start" => {
-      let _ = cmd_start(args)
+      // 接通退出码：0=启动成功 / 1=启动失败（含「已在运行」）
+      let code = cmd_start(args)
+      if code != EXIT_SUCCESS {
+        @env.exit(code)
+      }
     }
     "reload" => {
       let _ = cmd_reload(args)
@@ -703,14 +836,18 @@ fn cmd_help() -> Unit {
   println("  mcp-watcher validate --rules <FILE>")
   println("  mcp-watcher start --rules <FILE> --watch-dir <DIR>")
   println("  mcp-watcher run --rules <FILE> --watch-dir <DIR> [--once]")
-  println("  mcp-watcher status")
+  println("  mcp-watcher status [--rules <FILE>] [--watch-dir <DIR>]")
   println("  mcp-watcher reload --rules <FILE>")
-  println("  mcp-watcher stop")
+  println("  mcp-watcher stop [--rules <FILE>] [--watch-dir <DIR>]")
   println("  mcp-watcher search <watch_dir> [--keyword <kw>] [--type file|dir]")
-  println("              [--ext <ext>] [--min-size <bytes>] [--max-size <bytes>]")
+  println(
+    "              [--ext <ext>] [--min-size <bytes>] [--max-size <bytes>]",
+  )
   println("              [--mtime-after <ts>] [--mtime-before <ts>]")
   println("              [--limit <n>] [--format text|jsonl] [--db <path>]")
-  println("    （索引检索：需配置 index.enabled=true 且服务已建库；退出码 0/1/2）")
+  println(
+    "    （索引检索：需配置 index.enabled=true 且服务已建库；退出码 0/1/2）",
+  )
   println("")
   println(
     "run 的 test-mode 参数（对齐 tests/harness/server_contract.md）：",
@@ -778,7 +915,7 @@ fn cmd_validate(args : CliArgs) -> Int32 {
 /// 退出码：
 ///   0 - 启动成功
 ///   1 - 启动失败（pidfile 已存在、配置错误等）
-fn cmd_start(args : CliArgs) -> Int32 {
+async fn cmd_start(args : CliArgs) -> Int32 {
   // 1. 读取并校验配置
   let text = read_file(args.rules)
   match text {
@@ -814,35 +951,87 @@ fn cmd_start(args : CliArgs) -> Int32 {
             match read_file(pidfile) {
               Ok(content) =>
                 match parse_pidfile(content) {
-                  Ok(info) => {
-                    // 无法检查进程是否存活，直接拒绝
-                    println(
-                      "✗ 守护进程已在运行（watch_id=" +
-                      info.watch_id +
-                      "）",
-                    )
-                    println(
-                      "  如需重新启动，请先执行：mcp-watcher stop",
-                    )
-                    return EXIT_FAILURE
+                  Ok(info) =>
+                    if pid_alive(info.pid) {
+                      println(
+                        "✗ 守护进程已在运行（watch_id=" +
+                        info.watch_id +
+                        "，pid=" +
+                        info.pid.to_string() +
+                        "）",
+                      )
+                      println(
+                        "  如需重新启动，请先执行：mcp-watcher stop",
+                      )
+                      return EXIT_FAILURE
+                    } else {
+                      println(
+                        "⚠ 检测到陈旧 pidfile（pid=" +
+                        info.pid.to_string() +
+                        " 已不存在），清理后重新启动",
+                      )
+                      remove_file_quiet(pidfile)
+                    }
+                  Err(_) => {
+                    println("⚠ pidfile 格式无效，清理后重新启动")
+                    remove_file_quiet(pidfile)
                   }
-                  Err(_) =>
-                    // pidfile 格式无效，覆盖
-                    println("⚠ pidfile 格式无效，覆盖后重新启动")
                 }
-              Err(_) =>
-                // 无法读取，覆盖
-                println("⚠ 无法读取 pidfile，覆盖后重新启动")
+              Err(_) => {
+                println("⚠ 无法读取 pidfile，清理后重新启动")
+                remove_file_quiet(pidfile)
+              }
             }
           }
-          // 4. 写 pidfile
-          // 注意：无法获取真实 pid，使用时间戳作为占位
-          let ts = @rx.real_now().to_int()
-          let content = pidfile_content(cfg.watch_id, ts)
-          match write_file(pidfile, content) {
-            Ok(_) => {
+          // 4. 派生后台守护进程（孤儿进程：父进程退出后仍存活）
+          let exe = current_exe_path()
+          if exe == "" {
+            println(
+              "✗ 无法定位当前可执行文件路径，无法启动后台进程",
+            )
+            return EXIT_FAILURE
+          }
+          let child_argv : Array[String] = [
+            "run",
+            "--rules",
+            args.rules,
+            "--watch-dir",
+            watch_dir,
+          ]
+          // 守护进程自建索引（index.enabled=true 时需要），不吞用户可见日志
+          // 子进程 stdout/stderr 重定向到日志文件：避免继承父进程的控制台
+          // 句柄（否则 `start` 在管道/重定向场景下会阻塞到父 shell 超时）
+          let out_log = watch_dir + "/.mcp-watch.log"
+          let err_log = watch_dir + "/.mcp-watch.err.log"
+          let child_out = @process.redirect_to_file(out_log, append=true)
+          let child_err = @process.redirect_to_file(err_log, append=true)
+          let child_pid = @process.spawn_orphan(
+            exe,
+            child_argv,
+            stdout=child_out,
+            stderr=child_err,
+            no_console_window=true,
+          )
+          // 5. 等待子进程自行登记 pidfile（最多 5 秒）
+          let mut registered : PidInfo? = None
+          for i = 0; i < 50 && registered is None; i = i + 1 {
+            @async.sleep(100)
+            if file_exists(pidfile) {
+              match read_file(pidfile) {
+                Ok(c) =>
+                  match parse_pidfile(c) {
+                    Ok(info) => registered = Some(info)
+                    Err(_) => ()
+                  }
+                Err(_) => ()
+              }
+            }
+          }
+          match registered {
+            Some(info) => {
               println("✓ 守护进程启动成功")
-              println("  watch_id：" + cfg.watch_id)
+              println("  watch_id：" + info.watch_id)
+              println("  pid：" + info.pid.to_string())
               println("  watch_dir：" + watch_dir)
               println("  pidfile：" + pidfile)
               println("  规则数：" + cfg.rules.length().to_string())
@@ -852,9 +1041,14 @@ fn cmd_start(args : CliArgs) -> Int32 {
               )
               return EXIT_SUCCESS
             }
-            Err(e) => {
+            None => {
+              println("✗ 守护进程未在 5 秒内完成启动登记")
               println(
-                "✗ 写入 pidfile 失败：" + pidfile + "（" + e + "）",
+                "  子进程 pid（spawn_orphan 返回值）：" +
+                child_pid.to_string(),
+              )
+              println(
+                "  排查：直接前台运行 'mcp-watcher run' 查看错误输出",
               )
               return EXIT_FAILURE
             }
@@ -865,29 +1059,44 @@ fn cmd_start(args : CliArgs) -> Int32 {
 }
 
 ///|
-/// status 子命令：扫描 pidfile，显示状态
-fn cmd_status(args : CliArgs) -> Unit {
-  // 1. 读取并解析配置（用于显示 watch_id 等信息）
-  let text = read_file(args.rules)
-  let cfg = match text {
+/// 读取并校验规则配置；失败时打印原因并返回 None
+///
+/// `status` / `stop` 只在**没有 `--watch-dir`** 时才需要它（从配置里取
+/// watch_dir）。传了 `--watch-dir` 时只靠目录定位 pidfile，不读规则文件——
+/// 否则在 watch_dir 之外执行 `stop --watch-dir <DIR>` 会因默认规则路径
+/// `.mcp-watch.json` 不存在而直接失败，守护进程无法停止。
+fn load_config(path : String) -> @config.Config? {
+  match read_file(path) {
     Err(e) => {
-      println("无法读取规则文件：" + args.rules + "（" + e + "）")
-      return
+      println("✗ 无法读取规则文件：" + path + "（" + e + "）")
+      None
     }
     Ok(content) =>
       match @config.Config::from_json(content) {
         Err(e) => {
           println("✗ 规则校验失败：\n" + e)
-          return
+          None
         }
-        Ok(c) => c
+        Ok(c) => Some(c)
       }
   }
-  // 2. 确定 watch_dir
-  let watch_dir = if args.watch_dir == "" {
-    cfg.watch_dir
-  } else {
+}
+
+///|
+/// status 子命令：扫描 pidfile，显示状态
+fn cmd_status(args : CliArgs) -> Unit {
+  // 1. 确定 watch_dir：--watch-dir 优先（pidfile 定位只需目录，不依赖规则文件）
+  let mut cfg : @config.Config? = None
+  let watch_dir = if args.watch_dir != "" {
     args.watch_dir
+  } else {
+    match load_config(args.rules) {
+      None => return
+      Some(c) => {
+        cfg = Some(c)
+        c.watch_dir
+      }
+    }
   }
   if watch_dir == "" {
     println(
@@ -895,10 +1104,14 @@ fn cmd_status(args : CliArgs) -> Unit {
     )
     return
   }
-  // 3. 扫描 pidfile
+  // 2. 扫描 pidfile
   let pidfile = pidfile_path(watch_dir)
   println("mcp-watcher 状态")
-  println("  规则文件：" + args.rules)
+  // 仅当本次真的从规则文件里取 watch_dir 时才显示它（避免误导）
+  match cfg {
+    None => ()
+    Some(_) => println("  规则文件：" + args.rules)
+  }
   println("  watch_dir：" + watch_dir)
   println("  pidfile：" + pidfile)
 
@@ -912,35 +1125,115 @@ fn cmd_status(args : CliArgs) -> Unit {
           Ok(info) => {
             println("  watch_id：" + info.watch_id)
             println("  pid：" + info.pid.to_string())
-            println("  状态：已启动（无法检查进程存活）")
-            println("  提示：执行 'mcp-watcher stop' 停止守护进程")
+            if pid_alive(info.pid) {
+              println("  状态：运行中（进程存活）")
+              println("  提示：执行 'mcp-watcher stop' 停止守护进程")
+            } else {
+              println("  状态：已停止（pidfile 为陈旧残留）")
+              println(
+                "  提示：执行 'mcp-watcher stop' 清理，或直接 start 重新拉起",
+              )
+            }
           }
           Err(e) => println("  状态：pidfile 格式错误 - " + e)
         }
       Err(e) => println("  状态：无法读取 pidfile - " + e)
     }
   }
-  // 4. 显示配置摘要
-  println("")
-  println("  配置摘要：")
-  println("    规则数  ：" + cfg.rules.length().to_string())
-  println(
-    "    事件源  ：rx monitor（native ReadDirectoryChangesW / js fs.watch）",
-  )
-  println("    派发    ：rx EventBus（规则内核）")
-  println(
-    "    执行    ：rx run_command + ExecPolicy（白名单，argv 不走 shell）",
-  )
+  // 3. 显示配置摘要（仅当成功加载了规则文件）
+  match cfg {
+    None => ()
+    Some(c) => {
+      println("")
+      println("  配置摘要：")
+      println("    规则数  ：" + c.rules.length().to_string())
+      println(
+        "    事件源  ：rx monitor（native ReadDirectoryChangesW / js fs.watch）",
+      )
+      println("    派发    ：rx EventBus（规则内核）")
+      println(
+        "    执行    ：rx run_command + ExecPolicy（白名单，argv 不走 shell）",
+      )
+    }
+  }
 }
 
 ///|
 /// stop 子命令：终止守护进程
-fn cmd_stop(args : CliArgs) -> Unit {
-  let _ = args
-  println(
-    "stop 子命令待实现（需要守护进程 pid 文件；P1 接入）",
-  )
-  println("  提示：手动删除 pidfile 可清理状态")
+async fn cmd_stop(args : CliArgs) -> Unit {
+  // 1. 确定 watch_dir：--watch-dir 优先（pidfile 定位只需目录，不依赖规则文件）
+  let watch_dir = if args.watch_dir != "" {
+    args.watch_dir
+  } else {
+    match load_config(args.rules) {
+      None => return
+      Some(c) => c.watch_dir
+    }
+  }
+  if watch_dir == "" {
+    println(
+      "✗ 未指定监控目录（--watch-dir 或配置里的 watch_dir）",
+    )
+    return
+  }
+  let pidfile = pidfile_path(watch_dir)
+  if !file_exists(pidfile) {
+    println("守护进程未运行（pidfile 不存在）：" + pidfile)
+    return
+  }
+  // 3. 解析 pidfile 并终止进程
+  match read_file(pidfile) {
+    Err(e) => println("✗ 无法读取 pidfile：" + e)
+    Ok(content) =>
+      match parse_pidfile(content) {
+        Err(e) => {
+          println("✗ pidfile 格式错误：" + e + "，已清理")
+          remove_file_quiet(pidfile)
+        }
+        Ok(info) => {
+          if !pid_alive(info.pid) {
+            println(
+              "pid=" +
+              info.pid.to_string() +
+              " 已不存在，清理陈旧 pidfile",
+            )
+            remove_file_quiet(pidfile)
+            return
+          }
+          let killed = pid_kill(info.pid)
+          // 4. 等待进程真正退出（最多 3 秒）
+          let mut alive = true
+          for i = 0; i < 30 && alive; i = i + 1 {
+            if pid_alive(info.pid) {
+              @async.sleep(100)
+            } else {
+              alive = false
+            }
+          }
+          if killed && !alive {
+            println(
+              "✓ 守护进程已停止（pid=" + info.pid.to_string() + "）",
+            )
+          } else if killed {
+            println(
+              "⚠ 已发送终止信号，但 pid=" +
+              info.pid.to_string() +
+              " 仍在运行",
+            )
+          } else {
+            println(
+              "✗ 终止 pid=" +
+              info.pid.to_string() +
+              " 失败（权限或已退出）",
+            )
+          }
+          if !alive || killed {
+            remove_file_quiet(pidfile)
+            println("  已清理 pidfile：" + pidfile)
+          }
+        }
+      }
+  }
 }
 
 ///|
@@ -999,7 +1292,9 @@ fn cmd_search(args : CliArgs) -> Int32 {
   }
   // 3. 校验 index.enabled
   if !cfg.index.enabled {
-    println("✗ 索引未启用，请在配置中开启 index.enabled 并启动服务")
+    println(
+      "✗ 索引未启用，请在配置中开启 index.enabled 并启动服务",
+    )
     return EXIT_INDEX_DISABLED
   }
   // 4. 定位索引库：--db 显式 > 配置 db_path > <watch_dir>/.mcp-watch-index.db
@@ -1010,14 +1305,18 @@ fn cmd_search(args : CliArgs) -> Int32 {
   }
   if !file_exists(db_path) {
     println("✗ 索引库不存在：" + db_path)
-    println("  请先启动服务建库；若库损坏，删除库文件后重新启动服务")
+    println(
+      "  请先启动服务建库；若库损坏，删除库文件后重新启动服务",
+    )
     return EXIT_INDEX_DISABLED
   }
   // 5. 打开索引（存在库时增量校验，walk 未完成会自动补全）
   match @index.open_index(watch_dir, cfg.index, false) {
     Err(e) => {
       println("✗ 索引库不可用：" + e)
-      println("  提示：库损坏时删除库文件后重新启动服务建库")
+      println(
+        "  提示：库损坏时删除库文件后重新启动服务建库",
+      )
       return EXIT_INDEX_DISABLED
     }
     Ok(h) => {
@@ -1084,7 +1383,7 @@ fn print_node_jsonl(n : @index.Node) -> Unit {
 
 ///|
 /// 截断超长路径（text 表格用）
-fn truncate_path(p : String, max : Int) -> String {
+fn truncate_path(p : String, max : Int32) -> String {
   if p.length() <= max {
     p
   } else {

@@ -18,10 +18,12 @@
 //    在 js 目标的可用性不作假设）。
 // ============================================================================
 
+///|
 #cfg(target="js")
 extern "js" fn ffi_mcp_write_file(path : String, content : String) -> String =
   #| (p, c) => { try { process.getBuiltinModule("node:fs").writeFileSync(p, String(c), "utf8"); return "ok"; } catch (e) { return String((e && e.message) || e); } }
 
+///|
 #cfg(target="js")
 extern "js" fn ffi_mcp_read_file(path : String) -> String =
   #| (p) => { try { return String(process.getBuiltinModule("node:fs").readFileSync(p, "utf8")); } catch (e) { return ""; } }
@@ -30,42 +32,45 @@ extern "js" fn ffi_mcp_read_file(path : String) -> String =
 //   mode=echo  → tools/call 回 result，并把收到的 name/arguments 记入 rec 文件
 //   mode=hang  → tools/call 不回复（2s 后自杀，防止残留）
 //   mode=err   → tools/call 回 JSON-RPC error
+
+///|
 #cfg(target="js")
 fn mcp_mock_script() -> String {
   "import { readFileSync, writeFileSync } from 'node:fs';\n" +
-    "const [mode, rec] = process.argv.slice(2);\n" +
-    "let buf = '';\n" +
-    "process.stdin.on('data', (d) => {\n" +
-    "  buf += d.toString('utf8');\n" +
-    "  let i;\n" +
-    "  while ((i = buf.indexOf('\\n')) >= 0) {\n" +
-    "    const line = buf.slice(0, i).trim();\n" +
-    "    buf = buf.slice(i + 1);\n" +
-    "    if (!line) continue;\n" +
-    "    let m;\n" +
-    "    try { m = JSON.parse(line); } catch (e) { continue; }\n" +
-    "    const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');\n" +
-    "    if (m.method === 'initialize') {\n" +
-    "      send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock-quartermaster', version: '1.0.0' } } });\n" +
-    "    } else if (m.method === 'notifications/initialized') {\n" +
-    "    } else if (m.method === 'tools/call') {\n" +
-    "      if (mode === 'err') {\n" +
-    "        send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'tool not found: ' + m.params.name } });\n" +
-    "      } else if (mode === 'hang') {\n" +
-    "        setTimeout(() => process.exit(0), 2000);\n" +
-    "      } else {\n" +
-    "        if (rec) writeFileSync(rec, JSON.stringify({ name: m.params.name, arguments: m.params.arguments }));\n" +
-    "        send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'published: ' + JSON.stringify(m.params.arguments) }], isError: false } });\n" +
-    "      }\n" +
-    "    }\n" +
-    "  }\n" +
-    "});\n" +
-    "process.stdin.on('end', () => { if (mode !== 'hang') { process.exit(0); } });\n" +
-    "setTimeout(() => process.exit(0), 8000);\n"
+  "const [mode, rec] = process.argv.slice(2);\n" +
+  "let buf = '';\n" +
+  "process.stdin.on('data', (d) => {\n" +
+  "  buf += d.toString('utf8');\n" +
+  "  let i;\n" +
+  "  while ((i = buf.indexOf('\\n')) >= 0) {\n" +
+  "    const line = buf.slice(0, i).trim();\n" +
+  "    buf = buf.slice(i + 1);\n" +
+  "    if (!line) continue;\n" +
+  "    let m;\n" +
+  "    try { m = JSON.parse(line); } catch (e) { continue; }\n" +
+  "    const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');\n" +
+  "    if (m.method === 'initialize') {\n" +
+  "      send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock-quartermaster', version: '1.0.0' } } });\n" +
+  "    } else if (m.method === 'notifications/initialized') {\n" +
+  "    } else if (m.method === 'tools/call') {\n" +
+  "      if (mode === 'err') {\n" +
+  "        send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'tool not found: ' + m.params.name } });\n" +
+  "      } else if (mode === 'hang') {\n" +
+  "        setTimeout(() => process.exit(0), 2000);\n" +
+  "      } else {\n" +
+  "        if (rec) writeFileSync(rec, JSON.stringify({ name: m.params.name, arguments: m.params.arguments }));\n" +
+  "        send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'published: ' + JSON.stringify(m.params.arguments) }], isError: false } });\n" +
+  "      }\n" +
+  "    }\n" +
+  "  }\n" +
+  "});\n" +
+  "process.stdin.on('end', () => { if (mode !== 'hang') { process.exit(0); } });\n" +
+  "setTimeout(() => process.exit(0), 8000);\n"
 }
 
 // ⚠️ 测试不持有 stdio 桥副本：e2e 直接调产品 @action.run_mcp_action
 // （桥在 action/mcp_stdio.mbt，单一实现）。
+
 ///|
 #cfg(target="js")
 fn mcp_write_mock(script_path : String) -> (Bool, String) {
@@ -107,9 +112,7 @@ test "mcp js e2e: publish 经 stdio 往返，args 占位符渲染进真实调用
   assert_true(o.stdout.contains("published:"))
   // 对拍 server 实际收到的工具名与渲染后参数（quartermaster 语义验收）
   let rec = ffi_mcp_read_file("temp/.mcp_rec.json")
-  let j = @json.parse(rec) catch {
-    _ => @json.Json::string("")
-  }
+  let j = @json.parse(rec) catch { _ => @json.Json::string("") }
   match j {
     { "name": String(nm), "arguments": Object(am), .. } => {
       assert_eq(nm, "publish")
@@ -187,29 +190,34 @@ test "mcp js e2e: run_action 分支接线（白名单拒绝 + 成功两路）" {
     Some([script_path, "echo", "temp/.mcp_rec2.json"]),
     15000,
   )
-  let logging : @config.LoggingConfig =
-    { enabled: false, log_dir: "", log_file: "mcp-watcher.log", }
+  let logging : @config.LoggingConfig = {
+    enabled: false,
+    log_dir: "",
+    log_file: "mcp-watcher.log",
+  }
   // 白名单空 → 策略拒绝（可诊断）
-  match @action.run_action(
-    spec,
-    mk_ev_mcp("/tmp/a.txt"),
-    @action.build_policy([]),
-    logging,
-    ".",
-    watch_id="w",
-  ) {
+  match
+    @action.run_action(
+      spec,
+      mk_ev_mcp("/tmp/a.txt"),
+      @action.build_policy([]),
+      logging,
+      ".",
+      watch_id="w",
+    ) {
     Err(e) => assert_true(e.contains("策略拒绝"))
     Ok(_) => assert_true(false)
   }
   // 白名单含 node → 成功
-  match @action.run_action(
-    spec,
-    mk_ev_mcp("/tmp/a.txt"),
-    @action.build_policy(["node"]),
-    logging,
-    ".",
-    watch_id="w",
-  ) {
+  match
+    @action.run_action(
+      spec,
+      mk_ev_mcp("/tmp/a.txt"),
+      @action.build_policy(["node"]),
+      logging,
+      ".",
+      watch_id="w",
+    ) {
     Ok(o) => assert_true(o.ok)
     Err(_) => assert_true(false)
   }

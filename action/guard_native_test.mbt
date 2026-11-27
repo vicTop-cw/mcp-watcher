@@ -8,13 +8,22 @@
 
 ///|
 fn gnk_ev() -> @watch.FsEvent {
-  @watch.FsEvent::new(@config.EventType::Create, "C:/tmp/guard.tmp", false, 0, 0)
+  @watch.FsEvent::new(
+    @config.EventType::Create,
+    "C:/tmp/guard.tmp",
+    false,
+    0,
+    0,
+  )
 }
 
 ///|
 /// run_guard：exit 0 → passed=true（守卫通过）
 test "run_guard: exit 0 => passed" {
-  let guard_spec = @config.GuardSpec::new(["cmd", "/c", "echo", "guard-ok"], "skip")
+  let guard_spec = @config.GuardSpec::new(
+    ["cmd", "/c", "echo", "guard-ok"],
+    "skip",
+  )
   let policy = @action.build_policy(["cmd"])
   let res = @action.run_guard(guard_spec, gnk_ev(), policy)
   assert_true(res.passed)

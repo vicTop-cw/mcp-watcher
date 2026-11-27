@@ -1,29 +1,35 @@
+///|
 /// 全量 walk 建库（显式栈，避免深目录栈溢出；断点/增量校验，vector-index-design §5.2）
 ///
 /// P0 断点语义：
 ///   - 分批事务（每批提交并写 meta.walk_state = 当前目录）
 ///   - 中断重跑以 INSERT OR REPLACE 幂等覆盖（不产生重复节点）
 ///   - 已有库且 meta.walk_state = "done"、节点数 > 0 时跳过全量，直接进入增量
-
 pub struct WalkResult {
   dirs : Int64
   files : Int64
 }
 
+///|
 priv struct WalkItem {
   dir : String
   rel : String
-  depth : Int
+  depth : Int32
 }
 
+///|
 /// 清空旧索引（rebuild / 首次建库）
 fn clear_index(db : @sqlite.Database) -> Unit {
-  let _ = db.exec("DELETE FROM fs_fts")
+  if fts_searchable(db) {
+    let _ = db.exec("DELETE FROM fs_fts")
+  }
   let _ = db.exec("DELETE FROM fs_nodes")
 }
 
-const WALK_BATCH : Int = 512
+///|
+const WALK_BATCH : Int32 = 512
 
+///|
 /// 全量 walk；返回目录/文件计数
 pub fn full_walk(
   db : @sqlite.Database,
@@ -36,7 +42,7 @@ pub fn full_walk(
   let mut dirs = 0L
   let mut files = 0L
   let mut batch = 0
-  let stack : Array[WalkItem] = [{ dir: watch_dir, rel: ".", depth: 0 }]
+  let stack : Array[WalkItem] = [{ dir: watch_dir, rel: ".", depth: 0, }]
   while stack.length() > 0 {
     let item = stack.pop().unwrap()
     let d = normalize_slash(item.dir)
@@ -58,14 +64,31 @@ pub fn full_walk(
         Some(i) => {
           if i.is_dir {
             let _ = upsert_node(
-              db, child, child_rel, Some(d), depth + 1, "dir", 0L, i.mtime, i.ctime, ""
+              db,
+              child,
+              child_rel,
+              Some(d),
+              depth + 1,
+              "dir",
+              0L,
+              i.mtime,
+              i.ctime,
+              "",
             )
-            stack.push({ dir: child, rel: child_rel, depth: depth + 1 })
+            stack.push({ dir: child, rel: child_rel, depth: depth + 1, })
             dirs = dirs + 1L
           } else {
             let _ = upsert_node(
-              db, child, child_rel, Some(d), depth + 1, "file", i.size, i.mtime,
-              i.ctime, ext_of(child),
+              db,
+              child,
+              child_rel,
+              Some(d),
+              depth + 1,
+              "file",
+              i.size,
+              i.mtime,
+              i.ctime,
+              ext_of(child),
             )
             files = files + 1L
           }
@@ -83,5 +106,5 @@ pub fn full_walk(
   let _ = txn_commit(db)
   set_meta(db, "walk_state", "done")
   set_meta(db, "node_count", (dirs + files).to_string())
-  { dirs: dirs, files: files }
+  { dirs, files, }
 }

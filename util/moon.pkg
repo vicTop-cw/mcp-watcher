@@ -1,5 +1,9 @@
 import {
-  "vicTop-cw/RX-MBT/rx" @rx,
-  "moonbitlang/core/debug" @debug,
-  "vicTop-cw/mcp-watcher/config" @config,
+  "vicTop-cw/RX-MBT/rx",
+  "moonbitlang/core/debug",
+  "vicTop-cw/mcp-watcher/config",
 }
+
+options(
+  warnings: "-0029",
+)

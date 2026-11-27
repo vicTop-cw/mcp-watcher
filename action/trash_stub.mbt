@@ -16,5 +16,7 @@ pub const TRASH_DIR_NAME = ".mcp-watcher-trash"
 pub fn trash_file(path : String, watch_dir : String) -> Result[Unit, String] {
   let _ = path
   let _ = watch_dir
-  Err("trash 物理回收在当前目标不可用（需 native fs API）：已降级为逻辑过期")
+  Err(
+    "trash 物理回收在当前目标不可用（需 native fs API）：已降级为逻辑过期",
+  )
 }

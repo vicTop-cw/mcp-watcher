@@ -19,6 +19,8 @@
 ///|
 /// 密文魔数 + 算法名的完整前缀（自描述格式首行）
 pub const CRYPT_PREFIX : String = "MBPWCRYPT1 aes-256-gcm "
+
+///|
 /// 未显式提供密钥时的默认口令（可被环境变量 `MCP_WATCHER_CRYPT_KEY` 覆盖）
 const DEFAULT_CRYPT_PASSWORD = "mcp-watcher-p3-default-key"
 
@@ -27,10 +29,11 @@ const DEFAULT_CRYPT_PASSWORD = "mcp-watcher-p3-default-key"
 fn resolve_password(key : String?) -> String {
   match key {
     Some(k) => k
-    None => match @env.get_env_var("MCP_WATCHER_CRYPT_KEY") {
-      Some(k) => k
-      None => DEFAULT_CRYPT_PASSWORD
-    }
+    None =>
+      match @env.get_env_var("MCP_WATCHER_CRYPT_KEY") {
+        Some(k) => k
+        None => DEFAULT_CRYPT_PASSWORD
+      }
   }
 }
 
@@ -56,10 +59,7 @@ pub fn is_encrypted_text(text : String) -> Bool {
 /// 加密文本载荷，返回带魔数的密文文本
 ///
 /// 失败（畸形参数 / 编码异常）返回 Err；不写任何部分结果。
-pub fn encrypt_text(
-  plain : String,
-  key : String?,
-) -> Result[String, String] {
+pub fn encrypt_text(plain : String, key : String?) -> Result[String, String] {
   let cipher = match make_cipher(resolve_password(key)) {
     Err(e) => return Err("产物加密失败：" + e)
     Ok(c) => c
@@ -75,9 +75,14 @@ pub fn encrypt_text(
 /// 解密带魔数的密文文本，返回明文
 ///
 /// 校验顺序：魔数前缀 → 三段 base64 形态 → GCM tag 认证；任一不过返回 Err。
-pub fn decrypt_text(ciphertext : String, key : String?) -> Result[String, String] {
+pub fn decrypt_text(
+  ciphertext : String,
+  key : String?,
+) -> Result[String, String] {
   if !is_encrypted_text(ciphertext) {
-    return Err("产物解密失败：不是 mcp-watcher 密文格式（缺少 MBPWCRYPT1 前缀）")
+    return Err(
+      "产物解密失败：不是 mcp-watcher 密文格式（缺少 MBPWCRYPT1 前缀）",
+    )
   }
   let n = CRYPT_PREFIX.length()
   let token = ciphertext[n:].to_owned()
@@ -86,7 +91,10 @@ pub fn decrypt_text(ciphertext : String, key : String?) -> Result[String, String
     Ok(c) => c
   }
   match cipher.decrypt(token) {
-    None => Err("产物解密失败：tag 校验不过（错误密钥 / 密文被篡改 / 形态非法）")
+    None =>
+      Err(
+        "产物解密失败：tag 校验不过（错误密钥 / 密文被篡改 / 形态非法）",
+      )
     Some(plain) => Ok(plain)
   }
 }

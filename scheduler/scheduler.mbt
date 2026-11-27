@@ -23,10 +23,16 @@
 /// LOG_ROTATE_THRESHOLD：日志超过该条数时清空（轮转）
 /// MAIN_LOOP_SLEEP_MS：主循环休眠间隔（毫秒）
 const LOG_ROTATE_THRESHOLD = 1000
+
+///|
 const MAIN_LOOP_SLEEP_MS = 1000
+
+///|
 /// 真实时钟驱动间隔（毫秒）：run_scheduler 内 spawn 的 drive_real_clock 周期
 /// （EP-02a；与 cmd/main/main.mbt 同名常量同值，跨包不可见故各自定义）
 const CLOCK_DRIVE_INTERVAL_MS : Int64 = 100L
+
+///|
 /// 热重载订阅数：create.* + modify.* 两条总线订阅
 const RELOAD_SUBSCRIBE_COUNT : Int32 = 2
 
@@ -104,7 +110,7 @@ pub fn attach_rules(
   // 追加 id；None = 不记账（位级兼容）
   attached_ids~ : Ref[Array[String]]? = None,
   // P3：产物 TTL 追踪表 + 生命周期事件出口（daemon 持有；None = 只落本地累加器）
-  tracked~ : Ref[@action.ProductTracker] = Ref::Ref({ records: [] }),
+  tracked~ : Ref[@action.ProductTracker] = Ref::Ref({ records: [], }),
   lifecycle_bus~ : @action.LifecycleBus? = None,
   lifecycle_events~ : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([]),
 ) -> Int32 {
@@ -131,11 +137,10 @@ pub fn attach_rules(
       }
       // EP-01d 热重载：共享规则表存在时，取同 id 的 live 版本分派；
       // 该规则被 reload 移除 → 本订阅 no-op
-      let live : @config.Rule? =
-        match rules_ref {
-          Some(rr) => rule_by_id(rr.val, rule.id)
-          None => Some(rule)
-        }
+      let live : @config.Rule? = match rules_ref {
+        Some(rr) => rule_by_id(rr.val, rule.id)
+        None => Some(rule)
+      }
       // 此后以 live 版本分派（遮蔽原 rule；id 相同，退场记账不受影响）
       let rule = match live {
         Some(l) => l
@@ -160,9 +165,7 @@ pub fn attach_rules(
               // 守卫不过：记 guard_fail 事件（可观测 + 落结果记录），
               // 按 on_fail 决策：skip 只跳过 / stop 再退场本规则
               let (skip_actions, retire) = guard_fail_decision(g.on_fail)
-              log.val.push(
-                "rule " + rule.id + " guard_fail: " + gr.reason,
-              )
+              log.val.push("rule " + rule.id + " guard_fail: " + gr.reason)
               records.val.push(
                 ExecRecord::new(
                   rule.id,
@@ -184,8 +187,8 @@ pub fn attach_rules(
         }
         if proceed {
           exec_actions(
-            rule, fe, policy, logging_config, watch_dir, watch_id,
-            log, records, registry, tracked, lifecycle_bus, lifecycle_events,
+            rule, fe, policy, logging_config, watch_dir, watch_id, log, records,
+            registry, tracked, lifecycle_bus, lifecycle_events,
           )
           // 记录已执行（once 语义）
           if rule.stop_after {
@@ -209,7 +212,9 @@ pub fn attach_rules(
     // 触发，免任务组）；合成事件空路径 + Other 类型，fire 内按 live 规则的
     // interval-ness 跳过 dispatch
     if interval_ms_of(rule) > 0L {
-      let _ = @rx.interval(interval_ms_of(rule)).subscribe_on_next(fn(tick : Int64) {
+      let _ = @rx.interval(interval_ms_of(rule)).subscribe_on_next(fn(
+        tick : Int64,
+      ) {
         let _ = tick
         fire(@watch.FsEvent::new(@config.EventType::Interval, "", false, 0, 0))
       })
@@ -245,11 +250,20 @@ fn exec_actions(
   events : Ref[Array[@action.LifecycleEvent]],
 ) -> Unit {
   for a in rule.actions {
-    match @action.run_action(
-      a, fe, policy, logging_config, watch_dir, watch_id=watch_id,
-      registry=registry, tracked=tracked, bus=bus, events=events,
-    ) {
-      Ok(o) => {
+    match
+      @action.run_action(
+        a,
+        fe,
+        policy,
+        logging_config,
+        watch_dir,
+        watch_id~,
+        registry~,
+        tracked~,
+        bus~,
+        events~,
+      ) {
+      Ok(o) =>
         if o.accepted {
           log.val.push(
             "rule " +
@@ -299,11 +313,8 @@ fn exec_actions(
             ),
           )
         }
-      }
       Err(e) => {
-        log.val.push(
-          "rule " + rule.id + " action " + a.kind + " err: " + e,
-        )
+        log.val.push("rule " + rule.id + " action " + a.kind + " err: " + e)
         // 失败也要落结果记录（安全事件可观测）：
         // ExecPolicy 拒绝走 run_action 的 Err 分支，若不记录，
         // 则 test-mode 的 stop-after 永不触发、拒绝事件无从对拍。
@@ -369,7 +380,8 @@ pub fn event_names_of(rule : @config.Rule) -> Array[String] {
 pub fn interval_ms_of(rule : @config.Rule) -> Int64 {
   for e in rule.events {
     if e.has_prefix("interval:") {
-      match (try Ok(@string.parse_int64(e[9:].to_owned())) catch { err => Err(err) }) {
+      match
+        (Ok(@string.parse_int64(e[9:].to_owned())) catch { err => Err(err) }) {
         Ok(ms) =>
           return if ms < @config.INTERVAL_MIN_MS {
             @config.INTERVAL_MIN_MS
@@ -416,9 +428,7 @@ pub async fn run_scheduler(config : @config.Config) -> Result[String, String] {
   @async.with_task_group(fn(group : @async.TaskGroup) {
     // EP-02a：真实时钟驱动——install_real_clock 只注入墙钟，不推进；
     // 缺驱动则 debounce_real / interval 等时间算子挂在虚拟时钟上永不触发
-    let _ = group.spawn(() => {
-      @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS)
-    })
+    let _ = group.spawn(() => @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS))
     let _ = group.spawn(() => {
       @watch.spawn_watch_task(
         config.watch_dir,
@@ -495,10 +505,16 @@ pub fn run_once(
     }
     if proceed {
       for a in r.actions {
-        match @action.run_action(
-          a, ev, policy, logging_config, watch_dir, watch_id=watch_id,
-          registry=registry,
-        ) {
+        match
+          @action.run_action(
+            a,
+            ev,
+            policy,
+            logging_config,
+            watch_dir,
+            watch_id~,
+            registry~,
+          ) {
           Ok(o) =>
             if o.accepted {
               log.push(
@@ -633,80 +649,101 @@ pub fn WatcherState::new(
 ///   - pause_watch   → paused 门控置 true（watch 订阅停止向规则引擎投递）
 ///   - resume_watch  → paused 门控置 false
 ///   - log_event     → schema §7 占位符展开后落 LifecycleEvent（Logged）+ 可诊断日志
-pub fn build_internal_registry(state : WatcherState) -> @action.InternalRegistry {
+pub fn build_internal_registry(
+  state : WatcherState,
+) -> @action.InternalRegistry {
   let reg = @action.InternalRegistry::new()
-  reg.register(
-    "reload_config",
-    fn(_spec : @config.ActionSpec, _ev : @watch.FsEvent, _d : String) {
-      match reload_rules(state.rules_file) {
-        Ok(rules) => {
-          let count = rules.length()
-          match state.rules_ref {
-            Some(rr) => {
-              rr.val = rules
-              @action.ActionOutcome::new(
-                "internal", true, 0,
-                "reload ok rules=" + count.to_string() + "（规则表已热切换）",
-                "",
-              )
-            }
-            None =>
-              @action.ActionOutcome::new(
-                "internal", true, 0,
-                "reload ok rules=" + count.to_string(),
-                "",
-              )
+  reg.register("reload_config", fn(
+    _spec : @config.ActionSpec,
+    _ev : @watch.FsEvent,
+    _d : String,
+  ) {
+    match reload_rules(state.rules_file) {
+      Ok(rules) => {
+        let count = rules.length()
+        match state.rules_ref {
+          Some(rr) => {
+            rr.val = rules
+            @action.ActionOutcome::new(
+              "internal",
+              true,
+              0,
+              "reload ok rules=" +
+              count.to_string() +
+              "（规则表已热切换）",
+              "",
+            )
           }
+          None =>
+            @action.ActionOutcome::new(
+              "internal",
+              true,
+              0,
+              "reload ok rules=" + count.to_string(),
+              "",
+            )
         }
-        Err(e) =>
-          @action.ActionOutcome::new(
-            "internal", false, -1, "", "热重载失败: " + e,
-          )
       }
-    },
-  )
-  reg.register(
-    "pause_watch",
-    fn(_spec : @config.ActionSpec, _ev : @watch.FsEvent, _d : String) {
-      state.paused.val = true
-      @action.ActionOutcome::new("internal", true, 0, "watch paused", "")
-    },
-  )
-  reg.register(
-    "resume_watch",
-    fn(_spec : @config.ActionSpec, _ev : @watch.FsEvent, _d : String) {
-      state.paused.val = false
-      @action.ActionOutcome::new("internal", true, 0, "watch resumed", "")
-    },
-  )
-  reg.register(
-    "log_event",
-    fn(spec : @config.ActionSpec, ev : @watch.FsEvent, _d : String) {
-      let msg = match spec.message {
-        Some(m) => m
-        None => ""
-      }
-      let (rendered, warns) = @action.render_placeholders(
-        msg, ev, state.watch_dir, state.watch_id,
-      )
-      for w in warns {
-        println("[warn] " + w)
-      }
-      let le = @action.LifecycleEvent::new_with_message(
-        @config.LifecycleEventType::Logged, ev.path, rendered,
-      )
-      state.lifecycle_events.val.push(le)
-      println(
-        "[lifecycle] " +
-        le.event_name() +
-        " path=" +
-        le.path +
-        " message=" +
-        le.message,
-      )
-      @action.ActionOutcome::new("internal", true, 0, rendered, "")
-    },
-  )
+      Err(e) =>
+        @action.ActionOutcome::new(
+          "internal",
+          false,
+          -1,
+          "",
+          "热重载失败: " + e,
+        )
+    }
+  })
+  reg.register("pause_watch", fn(
+    _spec : @config.ActionSpec,
+    _ev : @watch.FsEvent,
+    _d : String,
+  ) {
+    state.paused.val = true
+    @action.ActionOutcome::new("internal", true, 0, "watch paused", "")
+  })
+  reg.register("resume_watch", fn(
+    _spec : @config.ActionSpec,
+    _ev : @watch.FsEvent,
+    _d : String,
+  ) {
+    state.paused.val = false
+    @action.ActionOutcome::new("internal", true, 0, "watch resumed", "")
+  })
+  reg.register("log_event", fn(
+    spec : @config.ActionSpec,
+    ev : @watch.FsEvent,
+    _d : String,
+  ) {
+    let msg = match spec.message {
+      Some(m) => m
+      None => ""
+    }
+    let (rendered, warns) = @action.render_placeholders(
+      msg,
+      ev,
+      state.watch_dir,
+      state.watch_id,
+    )
+    for w in warns {
+      println("[warn] " + w)
+    }
+    let le = @action.LifecycleEvent::new_with_message(
+      @config.LifecycleEventType::Logged,
+      ev.path,
+      rendered,
+    )
+    state.lifecycle_events.val.push(le)
+    println(
+      "[lifecycle] " +
+      le.event_name() +
+      " path=" +
+      le.path +
+      " message=" +
+      le.message,
+    )
+    @action.ActionOutcome::new("internal", true, 0, rendered, "")
+  })
   reg
 }
 
@@ -745,7 +782,7 @@ pub struct RulesFileDebounce {
 
 ///|
 pub fn RulesFileDebounce::new() -> RulesFileDebounce {
-  { pending: Ref::Ref(false), last_event: Ref::Ref(0L) }
+  { pending: Ref::Ref(false), last_event: Ref::Ref(0L), }
 }
 
 ///|
@@ -765,7 +802,7 @@ pub fn RulesFileDebounce::due(
   now_ms : Int64,
   window_ms : Int64,
 ) -> Bool {
-  self.pending.val && (now_ms - self.last_event.val >= window_ms)
+  self.pending.val && now_ms - self.last_event.val >= window_ms
 }
 
 ///|
@@ -883,7 +920,9 @@ pub fn fire_rules_reload(
     }
     None => {
       log.val.push("rules_file reload: internal op reload_config 未注册")
-      println("[reload] ⚠️ internal op reload_config 未注册，跳过热重载")
+      println(
+        "[reload] ⚠️ internal op reload_config 未注册，跳过热重载",
+      )
       false
     }
   }

@@ -1,13 +1,13 @@
 import {
-  "vicTop-cw/RX-MBT/rx" @rx,
+  "vicTop-cw/RX-MBT/rx",
   "vicTop-cw/RX-MBT/monitor" @mon,
   "vicTop-cw/RX-MBT/rhop_task" @rt,
   "moonbitlang/core/json",
 }
 
 options(
-  targets: {
-    "r2_r3_probe_test.mbt": [ "native" ],
-  },
+  // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
+  warnings: "-0029",
+  targets: { "r2_r3_probe_test.mbt": [ "native" ] },
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
 )

@@ -107,7 +107,11 @@ fn parse_acceptance(v : Json?) -> Result[AcceptanceSpec?, String] {
     Some(Object(m)) => {
       // fail-closed：只允许已知字段
       for key in m.keys() {
-        let known = key == "expect_exit" || key == "stdout_contains" || key == "stdout_not_contains" || key == "stderr_not_contains" || key == "artifact_glob"
+        let known = key == "expect_exit" ||
+          key == "stdout_contains" ||
+          key == "stdout_not_contains" ||
+          key == "stderr_not_contains" ||
+          key == "artifact_glob"
         if !known {
           return Err("acceptance 含未知字段: " + key)
         }
@@ -119,24 +123,27 @@ fn parse_acceptance(v : Json?) -> Result[AcceptanceSpec?, String] {
         None => ()
       }
       let stdout_contains = match m.get("stdout_contains") {
-        Some(arr) => match parse_str_array(arr, "acceptance.stdout_contains") {
-          Ok(a) => a
-          Err(e) => return Err(e)
-        }
+        Some(arr) =>
+          match parse_str_array(arr, "acceptance.stdout_contains") {
+            Ok(a) => a
+            Err(e) => return Err(e)
+          }
         None => []
       }
       let stdout_not_contains = match m.get("stdout_not_contains") {
-        Some(arr) => match parse_str_array(arr, "acceptance.stdout_not_contains") {
-          Ok(a) => a
-          Err(e) => return Err(e)
-        }
+        Some(arr) =>
+          match parse_str_array(arr, "acceptance.stdout_not_contains") {
+            Ok(a) => a
+            Err(e) => return Err(e)
+          }
         None => []
       }
       let stderr_not_contains = match m.get("stderr_not_contains") {
-        Some(arr) => match parse_str_array(arr, "acceptance.stderr_not_contains") {
-          Ok(a) => a
-          Err(e) => return Err(e)
-        }
+        Some(arr) =>
+          match parse_str_array(arr, "acceptance.stderr_not_contains") {
+            Ok(a) => a
+            Err(e) => return Err(e)
+          }
         None => []
       }
       let artifact_glob = match m.get("artifact_glob") {
@@ -145,15 +152,13 @@ fn parse_acceptance(v : Json?) -> Result[AcceptanceSpec?, String] {
         None => None
       }
       Ok(
-        Some(
-          {
-            expect_exit,
-            stdout_contains,
-            stdout_not_contains,
-            stderr_not_contains,
-            artifact_glob,
-          },
-        ),
+        Some({
+          expect_exit,
+          stdout_contains,
+          stdout_not_contains,
+          stderr_not_contains,
+          artifact_glob,
+        }),
       )
     }
     _ => Ok(None)
@@ -298,7 +303,9 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
         match acceptance {
           Some(_) =>
             return Err(
-              "acceptance 字段仅 command 动作可用（当前 kind=" + kind + "）",
+              "acceptance 字段仅 command 动作可用（当前 kind=" +
+              kind +
+              "）",
             )
           None => ()
         }
@@ -319,7 +326,9 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
             )
           (None, Some(_)) =>
             return Err(
-              "message 字段仅 internal 动作可用（当前 kind=" + kind + "）",
+              "message 字段仅 internal 动作可用（当前 kind=" +
+              kind +
+              "）",
             )
           _ => ()
         }
@@ -327,11 +336,7 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
       // EP-01b/c：webhook / mcp_tool_call 字段（fail-closed；schema §5）
       // ⚠️ 按 kind 解析：command 动作的 schema 字段也叫 `args`，若不分 kind，
       //    v1.0 command 的 `args` 会漏进 mcp_args_json（破坏向后兼容）。
-      let url = if kind == "webhook" {
-        jstr(m.get("url"))
-      } else {
-        None
-      }
+      let url = if kind == "webhook" { jstr(m.get("url")) } else { None }
       let method_raw = if kind == "webhook" {
         jstr(m.get("method"))
       } else {
@@ -364,21 +369,21 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
         None
       }
       // server_args：server 命令行参数（EP-01c）；mcp 专属字段（fail-closed，同 op/message 策略）
-      let server_args : Array[String]? =
-        match (kind, m.get("server_args")) {
-          ("mcp_tool_call", Some(v)) =>
-            match parse_str_array(v, "mcp_tool_call.server_args") {
-              Ok(a) => Some(a)
-              Err(e) => return Err(e)
-            }
-          ("mcp_tool_call", None) => Some([])
-          (_, Some(_)) =>
-            return Err(
-              "server_args 字段仅 mcp_tool_call 动作可用（当前 kind=" +
-              kind + "）",
-            )
-          (_, None) => None
-        }
+      let server_args : Array[String]? = match (kind, m.get("server_args")) {
+        ("mcp_tool_call", Some(v)) =>
+          match parse_str_array(v, "mcp_tool_call.server_args") {
+            Ok(a) => Some(a)
+            Err(e) => return Err(e)
+          }
+        ("mcp_tool_call", None) => Some([])
+        (_, Some(_)) =>
+          return Err(
+            "server_args 字段仅 mcp_tool_call 动作可用（当前 kind=" +
+            kind +
+            "）",
+          )
+        (_, None) => None
+      }
       let transport_raw = if kind == "mcp_tool_call" {
         jstr(m.get("transport"))
       } else {
@@ -403,7 +408,9 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
             if up == "GET" || up == "POST" {
               Some(up)
             } else {
-              return Err("webhook.method 必须是 GET 或 POST（当前: " + mr + "）")
+              return Err(
+                "webhook.method 必须是 GET 或 POST（当前: " + mr + "）",
+              )
             }
           }
           None => Some("POST")
@@ -430,7 +437,11 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
             if tl == "stdio" || tl == "sse" || tl == "http" {
               Some(tl)
             } else {
-              return Err("mcp_tool_call.transport 必须是 stdio/sse/http（当前: " + tl + "）")
+              return Err(
+                "mcp_tool_call.transport 必须是 stdio/sse/http（当前: " +
+                tl +
+                "）",
+              )
             }
           }
           None => Some(DEFAULT_MCP_TRANSPORT)
@@ -521,7 +532,10 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
       // 验证事件类型（EP-03b：interval:<ms> 触发源放行，间隔下限 INTERVAL_MIN_MS）
       for e in events {
         if e.has_prefix("interval:") {
-          match (try Ok(@string.parse_int64(e[9:].to_owned())) catch { err => Err(err) }) {
+          match
+            (Ok(@string.parse_int64(e[9:].to_owned())) catch {
+              err => Err(err)
+            }) {
             Ok(ms) =>
               if ms < INTERVAL_MIN_MS {
                 return Err(
@@ -535,7 +549,9 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
                 )
               }
             Err(_) =>
-              return Err("规则 " + id + ": interval 毫秒数非法 '" + e + "'")
+              return Err(
+                "规则 " + id + ": interval 毫秒数非法 '" + e + "'",
+              )
           }
           continue
         }
@@ -829,6 +845,13 @@ fn has_exclude_conflict(r1 : Rule, r2 : Rule) -> Bool {
 ///|
 /// 从 JSON 文本解析配置
 pub fn Config::from_json(text : String) -> Result[Config, String] {
+  // 容忍 UTF-8 BOM（U+FEFF）：Windows 记事本 / PowerShell 5.1 的默认 utf8 编码
+  // 会在文件头写入 BOM，而 JSON 解析器不接受该字符，导致「配置 JSON 解析失败」。
+  let text = if text.has_prefix("\u{FEFF}") {
+    text[1:].to_owned()
+  } else {
+    text
+  }
   let j = @json.parse(text) catch {
     _ => return Err("配置 JSON 解析失败")
   }
@@ -885,13 +908,17 @@ pub fn Config::from_json(text : String) -> Result[Config, String] {
 ///|
 /// 大小写不敏感前缀比较（ASCII；仅用于受保护路径前缀判断）
 fn has_prefix_ci(s : String, prefix : String) -> Bool {
-  if s.length() < prefix.length() { return false }
+  if s.length() < prefix.length() {
+    return false
+  }
   for i in 0..<prefix.length() {
     let sc = s[i].to_int()
     let pc = prefix[i].to_int()
     let sl = if sc >= 65 && sc <= 90 { sc + 32 } else { sc }
     let pl = if pc >= 65 && pc <= 90 { pc + 32 } else { pc }
-    if sl != pl { return false }
+    if sl != pl {
+      return false
+    }
   }
   true
 }
@@ -932,7 +959,9 @@ fn validate_config(cfg : Config) -> Result[Config, String] {
     }
     // EP-03b：interval-only 规则（全部事件均为 "interval:<ms>"）无文件语义，
     // 豁免 patterns 要求；混合规则（interval + 文件事件）仍要求 patterns
-    let has_file_event = r.events.iter().any(fn(e) { !e.has_prefix("interval:") })
+    let has_file_event = r.events
+      .iter()
+      .any(fn(e) { !e.has_prefix("interval:") })
     if r.patterns.length() == 0 && has_file_event {
       errs.push("规则 " + r.id + " 缺少 patterns")
     }
@@ -1012,13 +1041,17 @@ fn validate_config(cfg : Config) -> Result[Config, String] {
   if cfg.index.enabled {
     // db_path 显式给出时不得指向系统/受保护目录（其余运行时防御见 index 包防自噬）
     if cfg.index.db_path != "" {
-      if has_prefix_ci(cfg.index.db_path, "c:/windows") || has_prefix_ci(cfg.index.db_path, "c:\\windows") ||
-        has_prefix_ci(cfg.index.db_path, "c:/program files") || has_prefix_ci(cfg.index.db_path, "c:\\program files") {
+      if has_prefix_ci(cfg.index.db_path, "c:/windows") ||
+        has_prefix_ci(cfg.index.db_path, "c:\\windows") ||
+        has_prefix_ci(cfg.index.db_path, "c:/program files") ||
+        has_prefix_ci(cfg.index.db_path, "c:\\program files") {
         errs.push("index.db_path 不得指向系统/受保护目录")
       }
     }
     if cfg.index.embed.enabled {
-      warns.push("⚠️ 索引: embed.enabled=true 为 P1 能力，P0 阶段不生效，仍按无向量召回运行")
+      warns.push(
+        "⚠️ 索引: embed.enabled=true 为 P1 能力，P0 阶段不生效，仍按无向量召回运行",
+      )
     }
   }
   if errs.length() == 0 {

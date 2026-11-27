@@ -8,6 +8,7 @@
 ///              由 delete+upsert 幂等覆盖；rename_node 单事务迁移供未来事件源/测试使用
 /// 同步可靠性（§5.4）：单事件单事务；失败 ROLLBACK + 错误计数，不中断事件流。
 
+///|
 /// 应用单个文件事件
 pub fn apply_event(h : IndexHandle, ev : @watch.FsEvent) -> Unit {
   let _ = txn_begin(h.db)
@@ -16,21 +17,18 @@ pub fn apply_event(h : IndexHandle, ev : @watch.FsEvent) -> Unit {
       upsert_path(h.db, h.cfg, h.db_path, h.watch_dir, ev.path)
       true
     }
-    @config.EventType::Modify => {
+    @config.EventType::Modify =>
       if ev.is_dir {
         true // 目录 modify 忽略
       } else {
         upsert_path(h.db, h.cfg, h.db_path, h.watch_dir, ev.path)
         true
       }
-    }
     @config.EventType::Delete => {
       delete_path(h.db, ev.path)
       true
     }
-    @config.EventType::Rename => {
-      true // 见上方说明：事件流无 old/new，delete+create 幂等覆盖
-    }
+    @config.EventType::Rename => true // 见上方说明：事件流无 old/new，delete+create 幂等覆盖
     _ => true
   }
   if ok {

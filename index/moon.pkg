@@ -3,22 +3,21 @@ supported_targets = "native"
 import {
   "vicTop-cw/mcp-watcher/config",
   "vicTop-cw/mcp-watcher/watch",
-  "vicTop-cw/mcp-watcher/sqlite" @sqlite,
+  "vicTop-cw/mcp-watcher/sqlite",
   "moonbitlang/core/json",
   "moonbitlang/core/string",
-  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async",
-  "moonbitlang/async/fs" @fs,
+  "moonbitlang/async/fs",
   "moonbitlang/core/env",
   "moonbitlang/core/debug",
 }
 
 options(
+  // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
+  warnings: "-0029",
   "native-stub": [ "fs_stub.c" ],
   // 依赖 sqlite 的最终可执行文件需各自带上导入库（MoonBit 不跨包传播 link flags）
-  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
-  targets: {
-    "index_native_test.mbt": [ "native" ],
-  },
+  targets: { "index_native_test.mbt": [ "native" ] },
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
 )

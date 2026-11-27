@@ -1,22 +1,29 @@
 /// SQLite 连接管理、事务封装与 meta 表读写（vector-index-design §3.1 / §5）
 
+///|
 /// 打开（或创建）SQLite 库；失败返回 None（调用方按"索引旁路降级"处理）
 pub fn open(path : String) -> @sqlite.Database? {
   @sqlite.Database::open(path)
 }
 
+///|
 /// 事务控制（调用方保证配对；失败时错误计数由事件层上报）
 /// 注：daqing/sqlite 版本间 API 名有差异，用显式 SQL 保证可移植
 pub fn txn_begin(db : @sqlite.Database) -> Bool {
   db.exec("BEGIN")
 }
+
+///|
 pub fn txn_commit(db : @sqlite.Database) -> Bool {
   db.exec("COMMIT")
 }
+
+///|
 pub fn txn_rollback(db : @sqlite.Database) -> Bool {
   db.exec("ROLLBACK")
 }
 
+///|
 /// 读取 meta 值；不存在返回 None
 pub fn get_meta(db : @sqlite.Database, key : String) -> String? {
   let stmt = db.prepare("SELECT value FROM meta WHERE key = ?")
@@ -35,6 +42,7 @@ pub fn get_meta(db : @sqlite.Database, key : String) -> String? {
   }
 }
 
+///|
 /// 写入 meta（INSERT OR REPLACE）
 pub fn set_meta(db : @sqlite.Database, key : String, value : String) -> Unit {
   let stmt = db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)")
@@ -48,6 +56,7 @@ pub fn set_meta(db : @sqlite.Database, key : String, value : String) -> Unit {
   st.finalize()
 }
 
+///|
 /// 错误计数 +1 并记录最近错误文本
 pub fn record_error(db : @sqlite.Database, msg : String) -> Unit {
   let cur = get_meta(db, "error_count")
@@ -56,11 +65,17 @@ pub fn record_error(db : @sqlite.Database, msg : String) -> Unit {
   set_meta(db, "last_error", msg)
 }
 
+///|
 pub fn error_count(db : @sqlite.Database) -> Int64 {
   let cur = get_meta(db, "error_count")
-  if cur is None { 0L } else { parse_int64(cur.unwrap()).unwrap_or(0L) }
+  if cur is None {
+    0L
+  } else {
+    parse_int64(cur.unwrap()).unwrap_or(0L)
+  }
 }
 
+///|
 /// 节点总数（供 status 展示与增量校验对比）
 pub fn node_count(db : @sqlite.Database) -> Int64 {
   let stmt = db.query("SELECT count(*) FROM fs_nodes")
@@ -82,11 +97,13 @@ pub fn node_count(db : @sqlite.Database) -> Int64 {
   }
 }
 
+///|
 /// Bytes -> UTF-8 String（与 upsert.mbt 的同名辅助区分）
 fn db_bytes_to_str(b : Bytes) -> String {
   @utf8.decode_lossy(b)
 }
 
+///|
 fn parse_int64(s : String) -> Int64? {
   // MoonBit 无直接 to_int64? 解析；用 debug/捕获 fallback 简单实现
   let b = @utf8.encode(s)
@@ -108,5 +125,9 @@ fn parse_int64(s : String) -> Int64? {
     v = v * 10L + (c - 48).to_int64()
     i = i + 1
   }
-  if neg { Some(-v) } else { Some(v) }
+  if neg {
+    Some(-v)
+  } else {
+    Some(v)
+  }
 }

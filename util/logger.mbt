@@ -98,7 +98,10 @@ pub fn RuleTriggerLog::new(
 
 ///|
 /// 设置执行开始时间
-pub fn RuleTriggerLog::set_start_time(self : RuleTriggerLog, time_ns : Int64) -> RuleTriggerLog {
+pub fn RuleTriggerLog::set_start_time(
+  self : RuleTriggerLog,
+  time_ns : Int64,
+) -> RuleTriggerLog {
   {
     rule_id: self.rule_id,
     event_path: self.event_path,
@@ -146,6 +149,7 @@ pub(all) struct Logger {
 
 ///|
 
+///|
 /// 构造日志记录器
 pub fn Logger::new(config : @config.LoggingConfig) -> Logger {
   { config, buffer: [], max_buffer_size: LOGGER_BUFFER_CAPACITY, }
@@ -169,7 +173,9 @@ pub fn Logger::log_trigger(
   actions_count : Int32,
 ) -> RuleTriggerLog {
   let now_ns = @rx.real_now().to_int().to_int64()
-  let log = RuleTriggerLog::new(rule_id, event_path, event_type, now_ns, actions_count)
+  let log = RuleTriggerLog::new(
+    rule_id, event_path, event_type, now_ns, actions_count,
+  )
   // 如果日志启用，添加到缓冲区
   if self.config.enabled {
     let mut new_buffer = self.buffer.copy()
@@ -233,15 +239,25 @@ pub fn log_to_json(log : RuleTriggerLog) -> String {
     Some(t) => t.to_string()
     None => "null"
   }
-  "{\"rule_id\":\"" + escape_json_string(log.rule_id) +
-    "\",\"event_path\":\"" + escape_json_string(log.event_path) +
-    "\",\"event_type\":\"" + escape_json_string(log.event_type) +
-    "\",\"trigger_time_ns\":" + log.trigger_time_ns.to_string() +
-    "\",\"start_time_ns\":" + start_time +
-    "\",\"end_time_ns\":" + end_time +
-    "\",\"status\":\"" + log.status +
-    "\",\"result_summary\":\"" + escape_json_string(log.result_summary) +
-    "\",\"actions_count\":" + log.actions_count.to_string() + "}"
+  "{\"rule_id\":\"" +
+  escape_json_string(log.rule_id) +
+  "\",\"event_path\":\"" +
+  escape_json_string(log.event_path) +
+  "\",\"event_type\":\"" +
+  escape_json_string(log.event_type) +
+  "\",\"trigger_time_ns\":" +
+  log.trigger_time_ns.to_string() +
+  "\",\"start_time_ns\":" +
+  start_time +
+  "\",\"end_time_ns\":" +
+  end_time +
+  "\",\"status\":\"" +
+  log.status +
+  "\",\"result_summary\":\"" +
+  escape_json_string(log.result_summary) +
+  "\",\"actions_count\":" +
+  log.actions_count.to_string() +
+  "}"
 }
 
 ///|
@@ -272,11 +288,20 @@ pub fn print_log(log : RuleTriggerLog) -> Unit {
     _ => ""
   }
   println(
-    "[" + log.status + "] " +
-    "rule=" + log.rule_id + " " +
-    "event=" + log.event_type + ":" + log.event_path + " " +
-    "actions=" + log.actions_count.to_string() +
-    duration
+    "[" +
+    log.status +
+    "] " +
+    "rule=" +
+    log.rule_id +
+    " " +
+    "event=" +
+    log.event_type +
+    ":" +
+    log.event_path +
+    " " +
+    "actions=" +
+    log.actions_count.to_string() +
+    duration,
   )
 }
 
@@ -285,10 +310,19 @@ pub fn print_log(log : RuleTriggerLog) -> Unit {
 pub fn print_log_summary(log : RuleTriggerLog) -> Unit {
   println(
     "RuleTriggerLog { " +
-    "rule_id: " + log.rule_id + ", " +
-    "event: " + log.event_type + ":" + log.event_path + ", " +
-    "status: " + log.status + ", " +
-    "actions: " + log.actions_count.to_string() +
-    " }"
+    "rule_id: " +
+    log.rule_id +
+    ", " +
+    "event: " +
+    log.event_type +
+    ":" +
+    log.event_path +
+    ", " +
+    "status: " +
+    log.status +
+    ", " +
+    "actions: " +
+    log.actions_count.to_string() +
+    " }",
   )
 }

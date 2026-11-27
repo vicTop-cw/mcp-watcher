@@ -734,3 +734,13 @@ test "interval_mixed_rule: 无 patterns 仍报错" {
     Err(err) => assert_true(err.contains("缺少 patterns"))
   }
 }
+
+///|
+/// UTF-8 BOM 容忍：Windows 记事本 / PowerShell 写入的 BOM 不应导致解析失败
+test "bom_tolerance: 带 BOM 的配置仍可解析" {
+  let json = "\u{FEFF}{\"schema_version\":1,\"watch_id\":\"bom-watch\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r1\",\"events\":[\"create\"],\"patterns\":[\"**/*.txt\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) => assert_eq(cfg.watch_id, "bom-watch")
+    Err(_) => assert_true(false)
+  }
+}

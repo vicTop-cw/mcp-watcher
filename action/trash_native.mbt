@@ -12,6 +12,8 @@
 ///|
 /// 回收站根目录名（`<watch_dir>/.mcp-watcher-trash`；与 index 内置排除一致）
 pub const TRASH_DIR_NAME = ".mcp-watcher-trash"
+
+///|
 /// trash 物理回收失败错误前缀（诊断输出契约）
 const TRASH_FAIL_PREFIX = "trash 物理回收失败: "
 
@@ -21,18 +23,17 @@ const TRASH_FAIL_PREFIX = "trash 物理回收失败: "
 /// - 每次回收生成独立的纳秒时间戳桶目录（幂等创建，允许已存在）；
 /// - 桶内保留原文件名，因此同一文件的多次回收互不覆盖，可按桶还原；
 /// - 任一步失败返回 Err（可诊断），不吞错。
-pub async fn trash_file(path : String, watch_dir : String) -> Result[Unit, String] {
+pub async fn trash_file(
+  path : String,
+  watch_dir : String,
+) -> Result[Unit, String] {
   let trash_root = watch_dir + "/" + TRASH_DIR_NAME
   let bucket = Int64::to_string(@rx.real_now())
   let file_name = base_name(path)
   try {
     @fs.mkdir(trash_root, recursive=true, allow_exist=true)
     @fs.mkdir(trash_root + "/" + bucket, recursive=true, allow_exist=true)
-    @fs.rename(
-      path,
-      trash_root + "/" + bucket + "/" + file_name,
-      replace=true,
-    )
+    @fs.rename(path, trash_root + "/" + bucket + "/" + file_name, replace=true)
     Ok(())
   } catch {
     e => Err(TRASH_FAIL_PREFIX + e.to_string())

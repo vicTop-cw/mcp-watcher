@@ -18,7 +18,17 @@ fn mk_rule(
     None,
     None,
   )
-  @config.Rule::new(id, events, ["*.tmp"], [], None, [action], once, priority, None)
+  @config.Rule::new(
+    id,
+    events,
+    ["*.tmp"],
+    [],
+    None,
+    [action],
+    once,
+    priority,
+    None,
+  )
 }
 
 ///|
@@ -219,7 +229,17 @@ fn mk_log_rule(
   once : Bool,
 ) -> @config.Rule {
   let a = @config.ActionSpec::new_internal("log_event", Some("{file.path}"))
-  @config.Rule::new(id, events, patterns, exclude, condition, [a], once, priority, None)
+  @config.Rule::new(
+    id,
+    events,
+    patterns,
+    exclude,
+    condition,
+    [a],
+    once,
+    priority,
+    None,
+  )
 }
 
 ///|
@@ -270,7 +290,15 @@ test "P1 不命中：patterns 不符 → 规则不执行" {
 ///|
 test "P1 排除：exclude 命中 → 即使 patterns 命中也不执行" {
   let bus = mk_kernel_bus()
-  let rule = mk_log_rule("excluded", ["create"], ["*.tmp"], ["keep.tmp"], None, 0, false)
+  let rule = mk_log_rule(
+    "excluded",
+    ["create"],
+    ["*.tmp"],
+    ["keep.tmp"],
+    None,
+    0,
+    false,
+  )
   let log : Ref[Array[String]] = Ref::Ref([])
   let records : Ref[Array[@scheduler.ExecRecord]] = Ref::Ref([])
   let _ = @scheduler.attach_rules(
@@ -282,7 +310,10 @@ test "P1 排除：exclude 命中 → 即使 patterns 命中也不执行" {
     log,
     records,
   )
-  bus.publish("create.*", mk_ev(@config.EventType::Create, "C:/tmp/keep.tmp", 10))
+  bus.publish(
+    "create.*",
+    mk_ev(@config.EventType::Create, "C:/tmp/keep.tmp", 10),
+  )
   assert_eq(records.val.length(), 0)
 }
 
@@ -290,7 +321,15 @@ test "P1 排除：exclude 命中 → 即使 patterns 命中也不执行" {
 test "P1 条件失败：Layer1 命中但 Layer2 谓词为假 → 不执行" {
   let bus = mk_kernel_bus()
   let cond = @config.ConditionSpec::new("size_gt", "100")
-  let rule = mk_log_rule("cond-fail", ["create"], ["*.tmp"], [], Some(cond), 0, false)
+  let rule = mk_log_rule(
+    "cond-fail",
+    ["create"],
+    ["*.tmp"],
+    [],
+    Some(cond),
+    0,
+    false,
+  )
   let log : Ref[Array[String]] = Ref::Ref([])
   let records : Ref[Array[@scheduler.ExecRecord]] = Ref::Ref([])
   let _ = @scheduler.attach_rules(
@@ -303,10 +342,16 @@ test "P1 条件失败：Layer1 命中但 Layer2 谓词为假 → 不执行" {
     records,
   )
   // 条件为假（50 <= 100）：不执行
-  bus.publish("create.*", mk_ev(@config.EventType::Create, "C:/tmp/small.tmp", 50))
+  bus.publish(
+    "create.*",
+    mk_ev(@config.EventType::Create, "C:/tmp/small.tmp", 50),
+  )
   assert_eq(records.val.length(), 0)
   // 反向对照：同一规则、条件满足时必须执行（否则本格可能恒假绿）
-  bus.publish("create.*", mk_ev(@config.EventType::Create, "C:/tmp/big.tmp", 200))
+  bus.publish(
+    "create.*",
+    mk_ev(@config.EventType::Create, "C:/tmp/big.tmp", 200),
+  )
   assert_eq(records.val.length(), 1)
   assert_eq(records.val[0].rule_id, "cond-fail")
 }

@@ -12,16 +12,21 @@ import {
   "moonbitlang/core/async",
   "moonbitlang/core/env",
   "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/async/process",
 }
 
 pkgtype(kind: "executable")
 
 // 依赖 index（native-only SQLite FFI）与 RX-MBT 原生监控，可执行文件仅
 // native 目标可构建；js/wasm 目标由各库包测试覆盖，cmd 不参与。
+
 supported_targets = "native"
 
 options(
   // 最终可执行文件直接链接 sqlite 导入库（MoonBit 不跨包传播 link flags）
   link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  // Windows 平台桥：真实 exe 路径 / pid / 进程存活与终止（start-stop-status）
+  "native-stub": [ "win_sys.c" ],
 )

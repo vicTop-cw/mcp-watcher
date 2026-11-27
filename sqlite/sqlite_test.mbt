@@ -391,7 +391,8 @@ test "statement: bind all" {
     @sqlite.SqlValue::Int(1),
     @sqlite.SqlValue::Text(str_to_bytes("Alice")),
     @sqlite.SqlValue::Double(3.14),
-  ]) |> ignore
+  ])
+  |> ignore
   stmt.execute() |> ignore
   stmt.finalize()
   let select_stmt = db.query("SELECT * FROM t WHERE id = 1").unwrap()

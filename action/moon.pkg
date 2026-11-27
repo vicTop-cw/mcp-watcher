@@ -6,15 +6,17 @@ import {
   "vicTop-cw/RX-MBT/rhop",
   "vicTop-cw/RX-MBT/rhop_task" @rt,
   "vicTop-cw/RX-MBT/monitor" @mon,
-  "moonbitlang/async/fs" @fs,
+  "moonbitlang/async/fs",
   "moonbitlang/core/json",
   "moonbitlang/core/env",
   "moonbitlang/core/debug",
   "moonbitlang/core/async",
-  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/encoding/utf8",
 }
 
 options(
+  // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
+  warnings: "-0029",
   // native 门控说明：
   //   - p3_persist_native_test.mbt 走 @mon.fs_write_atomic / fs_read_text，
   //     依赖 native C FFI（js/wasm 无文件系统）。

@@ -33,3 +33,7 @@ moon.mod.bak
 .arts/
 fist-mbt.db
 tests/harness/.results.jsonl
+
+# fist-mbt 运行时状态（db / tmp 日志，不入库）
+.fist-mbt/
+tests/harness/.server.*.txt

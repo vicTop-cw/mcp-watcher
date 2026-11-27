@@ -11,9 +11,55 @@
   mkdir/rename 用）、`moonbitlang/x@0.5.5 → 0.5.9`、
   `vicTop-cw/RX-MBT@0.4.6 → 0.5.1`（其 1.0rc 适配：envelope 深度契约显式
   自守 + async 依赖迁 core，API 面不变）。
-- **源码零改动**：全门禁在 1.0rc 工具链下复跑全绿——check 0 errors；
-  native / js / wasm 三目标各 322 例 failed 0；e2e basic / deny 双进程
-  场景 RESULT: PASS。
+- **源码零改动**：全门禁在 1.0rc 工具链下复跑全绿（具体读数以本版末
+  「Verified」小节 2026-11-27 实测为准）。
+
+### Added
+
+- **CLI `start` / `stop` 真实实现（P1 收口）**：新增平台桥
+  `cmd/main/win_sys.c`（`mw_exe_path` / `mw_getpid` / `mw_pid_alive` /
+  `mw_pid_kill`）与 `main.mbt` 桥接函数。
+  - `start`：由 `@process.spawn_orphan` 派生真实后台守护进程（脱离控制台），
+    等待其自行登记 pidfile（最多 5 秒），已有存活实例时拒绝重复启动。
+  - `status`：改为 pid **真实存活判定**——运行中 / 陈旧残留 / 未运行。
+  - `stop`：解析 pidfile → 存活校验 → `TerminateProcess` → 轮询确认退出
+    （≤3 秒）→ 清理 pidfile；pid 已失效时只清状态、不误杀。
+  - `run_daemon`：启动自登记真实 pid，退出按 pid 归属自清理 pidfile。
+  - `start` 接通退出码（0 = 成功 / 1 = 失败，含「已在运行」）。
+
+### Fixed
+
+- **`start` 在管道 / 重定向场景挂起**：守护子进程原继承父进程控制台句柄，
+  `main.exe start` 的 stdout 被 `|` 或 `>` 捕获时父 shell 读不到 EOF，实测
+  阻塞至 600s 超时。现将子进程 stdout/stderr 重定向到
+  `<watch_dir>/.mcp-watch.log` 与 `.mcp-watch.err.log`，`start` 自身立即返回。
+- **Known 收口**：v0.2.4 `Known` 中「`stop` 子命令待实现」已在本版落地。
+- **`run` 的 stop-after 退出路径未清理 pidfile**：`--stop-after` 达标后走
+  进程级 `exit_process()`，绕过了退出前的清理段，导致 test-mode 下
+  `<watch_dir>/.mcp-watch.pid` 残留（下次 `status` 报「陈旧残留」、`start`
+  需额外自愈）。现将清理抽为 `cleanup_self_state()`，两条退出路径共用；
+  删除前用 `pidfile_owned_by()` 做防误删判定（仅当 pid 仍指向本进程才删，
+  避免误删交替启动时新实例的登记）。新增 `cmd/main/pidfile_wbtest.mbt`
+  4 例回归（归属本进程 / 指向他进程 / 缺 pid 字段 / 空与畸形）。
+- **`status` / `stop` 仅给 `--watch-dir` 时失效**：两者原都先加载 `--rules`
+  指向的规则文件再取 `watch_dir`，而 `--rules` 默认值是相对当前工作目录的
+  `.mcp-watch.json` → 在 watch_dir 之外执行 `stop --watch-dir <DIR>` 会直接
+  报「无法读取规则文件」退出，**守护进程停不掉**（实测复现：残留 1 个 main
+  进程）。现改为 `--watch-dir` 优先、仅在其缺省时才读规则文件（pidfile 位于
+  `<watch_dir>/.mcp-watch.pid`，定位它本就不需要规则文件），并抽出
+  `load_config()` 统一加载/报错。
+
+### Verified（2026-11-27 实测）
+
+- `moon check --target native` / `js` / `wasm`：三目标均 EXIT=0，**0 errors / 0 warnings**。
+- `moon test --target native`：**310 例 / failed 0**；`--target js`：**210 例 / failed 0**；
+  `--target wasm`：**203 例 / failed 0**。
+- `moon build --target native`：EXIT=0；`moon fmt`：EXIT=0。
+- e2e 双进程 harness（`tests/harness`，basic / deny 两场景）：均 `RESULT: PASS`，
+  退出后 pidfile 与就绪哨兵自动清理、无残留进程。
+- CLI 端到端：`start`(EXIT=0，pidfile 记录真实 pid) → 重复 `start`(EXIT=1，拒绝)
+  → `search`(EXIT=0，命中索引记录) → `stop`(EXIT=0，进程消失 + pidfile 清理)
+  → `status`(未运行)。
 
 ## v0.2.4 — 2026-11-27（bug 修复发布 · T0r167 源码审计）
 

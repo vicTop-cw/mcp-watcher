@@ -49,7 +49,13 @@ test "acceptance_check: exit0 + stdout_not_contains hit => rejected" {
 /// stderr_not_contains 命中 → accepted=false
 test "acceptance_check: stderr_not_contains hit => rejected" {
   let acc = @config.AcceptanceSpec::new(0, [], [], ["panic"], None)
-  let res = @action.acceptance_check(acc, 0, "ok", "thread 'main' panicked", None)
+  let res = @action.acceptance_check(
+    acc,
+    0,
+    "ok",
+    "thread 'main' panicked",
+    None,
+  )
   assert_false(res.accepted)
   assert_true(res.reason.contains("panic"))
 }

@@ -169,24 +169,29 @@ moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 - 退出码 0 = 校验通过；1 = 失败（fail-closed，输出具体错误）
 - 通过时打印规则数 / watch_dir / recursive / debounce_ms / 规则摘要
 
-### 4.2 start — 启动守护进程（写 pidfile）
+### 4.2 start — 启动守护进程
 
 ```bash
 ./main.exe start --rules .mcp-watch.json --watch-dir .
 ```
 
-- 校验配置 → 检查 pidfile（`<watch_dir>/.mcp-watch.pid`，已存在则拒绝重复启动）→ 写入 pidfile → 提示成功
-- pidfile 中 pid 为时间戳占位（当前无法取真实 pid）
-- 注意：`start` 仅登记状态；实际监控由 `run` 承担
+- 校验配置 → 检查 pidfile（`<watch_dir>/.mcp-watch.pid`）→ 派生真实后台进程（`spawn_orphan`，脱离控制台）→ 等其登记 pidfile（最多 5 秒）→ 报告 pid
+- pidfile 里的 pid 为**真实进程 PID**（平台桥 `GetCurrentProcessId`），由 `run` 进程自行登记，退出时按 pid 归属自清理
+- 已有守护进程存活时拒绝重复启动（退出码 1）；pidfile 陈旧（pid 已不存在）时自动清理后拉起
+- 子进程 stdout/stderr 重定向到 `<watch_dir>/.mcp-watch.log` 与 `.mcp-watch.err.log`，`start` 本身立即返回
+- 退出码：0 = 启动成功；1 = 启动失败（含「已在运行」）
 
 ### 4.3 status — 查看状态
 
 ```bash
-./main.exe status --rules .mcp-watch.json --watch-dir .
+./main.exe status --watch-dir .
+# 或（不给 --watch-dir 时，从规则文件里取 watch_dir）
+./main.exe status --rules .mcp-watch.json
 ```
 
 - 读取并解析 pidfile，显示 watch_id / pid / 运行状态
-- pidfile 不存在 → "未运行"
+- 状态基于 pid 真实存活检测：`运行中（进程存活）` / `已停止（pidfile 为陈旧残留）` / `未运行（pidfile 不存在）`
+- **`--watch-dir` 优先且已足够**：pidfile 就在 `<watch_dir>/.mcp-watch.pid`，定位它不需要规则文件；只有不给 `--watch-dir` 时才读 `--rules` 取 watch_dir。因此可在任意目录下执行（不受当前工作目录里的 `.mcp-watch.json` 是否存在影响）。
 
 ### 4.4 run — 后台自治运行
 
@@ -220,14 +225,16 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 - 重新解析规则文件并报告规则数；失败时保留旧规则表并输出错误
 - 守护进程侧同时支持**文件变更自动热重载**（EP-01d：`fire_rules_reload`，坏 JSON 回退旧规则表并记日志）
 
-### 4.6 stop — 停止守护进程（P1 待实现）
+### 4.6 stop — 停止守护进程
 
 ```bash
-./main.exe stop
+./main.exe stop [--rules <规则文件>] [--watch-dir <目录>]
 ```
 
-- **当前为待实现状态**：输出提示并指导手动删除 pidfile 清理状态
-- 真正终止守护进程属 P1 计划；目前停止常驻进程请直接结束 `main.exe` 进程
+- 读取 `watch_dir` 下的 pidfile，校验 pid 真实存活后终止进程（`TerminateProcess`），随后删除 pidfile；
+- **`--watch-dir` 优先且已足够**：同样不需要规则文件，在任意目录下都能停掉目标目录的守护进程；
+- pid 已不存在（陈旧 pidfile）时直接清理并如实报告，不误杀其他进程；
+- 终止后轮询确认进程真正退出（最多 3 秒），成功输出 `✓ 守护进程已停止（pid=N）`。
 
 ### 4.7 search — 工作区索引检索（native）
 
@@ -318,7 +325,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 
 ### 6.5 stop 之后守护进程还在？
 
-`stop` 子命令待实现（P1）。当前请直接结束 `main.exe` 进程，并手动删除 `<watch_dir>/.mcp-watch.pid` 清理状态。
+`stop` 会读取 pidfile 并校验 pid 存活后终止进程，再删除 pidfile。若提示「陈旧 pidfile」，说明该 pid 已是别的进程或已退出，此时 `stop` 只清理状态不做终止（避免误杀）。手动兜底：结束对应 `main.exe` 进程并删除 `<watch_dir>/.mcp-watch.pid`。
 
 ### 6.6 结果记录去哪了？
 

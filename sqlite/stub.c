@@ -4,6 +4,13 @@
 #include <string.h>
 #include <stdlib.h>
 
+// 链接期依赖声明（native-stub 方案）：MoonBit 不跨包传播 link flags，
+// 而给非 main 包配置 link 会让 moon 把该包当作可执行目标（LNK2019 缺 main）。
+// 因此由 C 侧自带库引用，配合 MSVC /LIBPATH（moon 会加 $MOON_HOME/lib）解析。
+#if defined(_MSC_VER)
+#pragma comment(lib, "sqlite3.lib")
+#endif
+
 // Helper to convert MoonBit Bytes to C string
 // @encoding.encode_utf8() returns UTF-8 encoded bytes, so we copy directly and add NULL terminator
 static char* bytes_to_cstring(moonbit_bytes_t bytes) {

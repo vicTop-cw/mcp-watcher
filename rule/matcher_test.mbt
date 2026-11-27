@@ -93,7 +93,13 @@ test "派发：返回全部命中规则" {
 ///|
 test "EP-03：大小写不敏感（盘上 casing 与规则书写 casing 不一致）" {
   // 盘上真实目录名 .Fist-Mbt，规则书写 .fist-mbt（Windows 大小写不敏感语义）
-  let rule = mk_rule("r3", ["modify"], [".fist-mbt/data/fist-self-tidy.db*"], [], None)
+  let rule = mk_rule(
+    "r3",
+    ["modify"],
+    [".fist-mbt/data/fist-self-tidy.db*"],
+    [],
+    None,
+  )
   let ev = mk_event(
     @config.EventType::Modify,
     "E:/IDEProjects/AI/FIST-Mbt/.Fist-Mbt/data/fist-self-tidy.db-wal",

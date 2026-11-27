@@ -33,8 +33,7 @@ test "mcp_call_request: initialize 帧结构" {
 
 ///|
 test "mcp_call_request: tools/call 帧内嵌渲染后 args（原样 JSON 片段）" {
-  let params =
-    "{\"name\":\"publish\",\"arguments\":{\"path\":\"/d/a.txt\"}}"
+  let params = "{\"name\":\"publish\",\"arguments\":{\"path\":\"/d/a.txt\"}}"
   let res = @action.mcp_call_request(2, "tools/call", Some(params))
   match res {
     None => assert_true(false)
@@ -49,11 +48,12 @@ test "mcp_call_request: tools/call 帧内嵌渲染后 args（原样 JSON 片段�
 
 ///|
 test "mcp_call_request: 非法 params JSON 返回 None（fail-closed）" {
-  match @action.mcp_call_request(
-    2,
-    "tools/call",
-    Some("{\"name\":\"publish\",\"arguments\":{broken}"),
-  ) {
+  match
+    @action.mcp_call_request(
+      2,
+      "tools/call",
+      Some("{\"name\":\"publish\",\"arguments\":{broken}"),
+    ) {
     None => ()
     Some(_) => assert_true(false)
   }
@@ -102,8 +102,7 @@ test "mcp_parse_response: result 字符串提取" {
 
 ///|
 test "mcp_parse_response: error 对象提取 message" {
-  let resp =
-    "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32601,\"message\":\"tool not found\"}}"
+  let resp = "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32601,\"message\":\"tool not found\"}}"
   match @action.mcp_parse_response(resp, request_id=2) {
     Some(r) => assert_true(r.contains("tool not found"))
     None => assert_true(false)
@@ -125,7 +124,10 @@ test "mcp_parse_response: 非 JSON / 不匹配 id 返回 None" {
     None => ()
     Some(_) => assert_true(false)
   }
-  match @action.mcp_parse_response("{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":\"x\"}") {
+  match
+    @action.mcp_parse_response(
+      "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":\"x\"}",
+    ) {
     None => ()
     Some(_) => assert_true(false)
   }
@@ -144,14 +146,15 @@ test "mcp_parse_response: 非 JSON / 不匹配 id 返回 None" {
 ///|
 fn mcp_cfg_json(action_json : String) -> String {
   "{\"schema_version\":1,\"watch_id\":\"mc\",\"watch_dir\":\".\"," +
-    "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
-    "\"actions\":[" + action_json + "]}]}"
+  "\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]," +
+  "\"actions\":[" +
+  action_json +
+  "]}]}"
 }
 
 ///|
 test "loader: 解析完整 mcp_tool_call 动作" {
-  let action =
-    "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"publish\"," +
+  let action = "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"publish\"," +
     "\"args\":{\"path\":\"{file.path}\"},\"server_args\":[\"srv.mjs\"]," +
     "\"transport\":\"stdio\",\"timeout_ms\":4321}"
   match @config.Config::from_json(mcp_cfg_json(action)) {
@@ -204,8 +207,7 @@ test "loader: mcp_tool_call 缺 tool 报错（fail-closed）" {
 
 ///|
 test "loader: mcp_tool_call 非法 transport 报错（fail-closed）" {
-  let action =
-    "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"t\",\"transport\":\"ws\"}"
+  let action = "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"t\",\"transport\":\"ws\"}"
   match @config.Config::from_json(mcp_cfg_json(action)) {
     Ok(_) => assert_true(false)
     Err(e) => assert_true(e.contains("transport"))
@@ -234,8 +236,7 @@ test "loader: mcp_tool_call 缺省 transport=stdio、timeout=5000、server_args=
 
 ///|
 test "loader: mcp_tool_call server_args 非字符串元素报错（fail-closed）" {
-  let action =
-    "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"t\",\"server_args\":[1]}"
+  let action = "{\"type\":\"mcp_tool_call\",\"server\":\"node\",\"tool\":\"t\",\"server_args\":[1]}"
   match @config.Config::from_json(mcp_cfg_json(action)) {
     Ok(_) => assert_true(false)
     Err(e) => assert_true(e.contains("server_args"))
@@ -245,8 +246,7 @@ test "loader: mcp_tool_call server_args 非字符串元素报错（fail-closed�
 ///|
 test "loader: v1.0 command 动作 server_args 漏用报错（kind 隔离）" {
   // command 动作携带 mcp 专属字段 server_args → fail-closed（与 op/message 同策略）
-  let action =
-    "{\"type\":\"command\",\"cmd\":\"echo\",\"args\":[\"hi\"],\"server_args\":[\"x\"]}"
+  let action = "{\"type\":\"command\",\"cmd\":\"echo\",\"args\":[\"hi\"],\"server_args\":[\"x\"]}"
   match @config.Config::from_json(mcp_cfg_json(action)) {
     Ok(_) => assert_true(false)
     Err(e) => assert_true(e.contains("server_args"))
