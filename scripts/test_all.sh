@@ -57,6 +57,16 @@ if [ -z "$MOON_BIN" ]; then
 fi
 MOON_VERSION=$(moon version 2>&1 | head -1)
 
+# 模块名（moon.mod 的 name 字段）：moon test -p 必须用**完全限定包名**。
+# T0r15/16 实测：短名（-p watch）在部分状态下回退为整模块目标校验，连带
+# native-only 包报 "Selected package(s) do not support target backend"（rc=127），
+# 完全限定名（-p vicTop-cw/mcp-watcher/watch）则正常跑该包自身测试。
+MODULE_NAME=$(sed -nE 's/^name *= *"?([^"]+)"?/\1/p' "${PROJECT_DIR}/moon.mod" | head -1)
+if [ -z "${MODULE_NAME}" ]; then
+  echo "FATAL: 无法从 moon.mod 解析 name 字段" >&2
+  exit 2
+fi
+
 # 本项目的包清单（tests/probe 是 native 专属集成探针）
 PACKAGES=(util config cron rule watch action ext sqlite index scheduler cmd/main tests/probe)
 
@@ -176,7 +186,7 @@ run_tests() {
   for pkg in "${PACKAGES[@]}"; do
     local out rc
     out="$(mktemp -d)/pkg.log"
-    "$MOON_BIN" test --target "$target" -p "$pkg" > "$out" 2>&1
+    "$MOON_BIN" test --target "$target" -p "${MODULE_NAME}/${pkg}" > "$out" 2>&1
     # T0r167 F1 根因：原代码 `local rc` 位于命令**之后**，rc=$? 读到的永远是
     # `local` 自身的退出状态（恒 0）——包级构建失败从未被捕获（假绿真凶）
     rc=$?
@@ -274,8 +284,9 @@ run_check
 run_tests "native" "moon test --target native"
 run_tests "js"    "moon test --target js"
 run_tests "wasm"  "moon test --target wasm"
-run_e2e "e2e"       "bash tests/harness/run.sh basic（双进程 + 路径粘连回归）" "basic"
-run_e2e "e2e-deny"  "bash tests/harness/run.sh deny（ExecPolicy 拒绝可观测）"     "deny"
+run_e2e "e2e"            "bash tests/harness/run.sh basic（双进程 + 路径粘连回归）"      "basic"
+run_e2e "e2e-deny"       "bash tests/harness/run.sh deny（ExecPolicy 拒绝可观测）"        "deny"
+run_e2e "e2e-multi-root" "bash tests/harness/run.sh multi-root（方案 B 双根探针 A/B 到达）" "multi-root"
 
 echo
 echo "============================================================================="

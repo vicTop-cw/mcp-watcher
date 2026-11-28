@@ -1,5 +1,6 @@
 import {
   "vicTop-cw/mcp-watcher/config",
+  "vicTop-cw/mcp-watcher/util",
   "vicTop-cw/RX-MBT/monitor" @mon,
   "vicTop-cw/RX-MBT/rx",
   "moonbitlang/core/debug",
@@ -14,10 +15,13 @@ options(
     // P0 修复：native 自建拉取循环（extern "c" 仅 native 目标可编译）
     "watch_native_loop.mbt": [ "native" ],
   },
+  // A group: native stub for blocking sleep + monotonic clock
+  // + 自建目录监听（ReadDirectoryChangesW，含源头 exclude 与只订阅名称变更）
+  "native-stub": [ "watch_util_stubs.c", "watch_native_stubs.c" ],
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
 )
 
 // watch_native_loop.mbt 仅在 native 编译，js/wasm 下 utf8 包自然"未使用"——
 // 关闭 unused_package 告警（-29）以免门禁噪音。
 
-warnings = "-29"
+warnings = "-29-67"

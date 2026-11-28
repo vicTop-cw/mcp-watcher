@@ -489,6 +489,12 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   // 完成后再订阅事件流做增量 upsert/delete；建库失败 → 旁路降级，不
   // 影响既有规则行为（缺省 index.enabled=false，等价现状）。
   let index_handle : Ref[@index.IndexHandle?] = Ref::Ref(None)
+  // A 组优化：批量索引器（tick 内事件合并单事务）+ 事件源头过滤器
+  // （exclude / 防自噬前移到 watch 层，避免无关事件穿过整条管线）
+  let index_batcher : Ref[@index.BatchIndex?] = Ref::Ref(None)
+  let source_filter : Ref[@watch.SourceFilter] = Ref::Ref(
+    @watch.SourceFilter::inactive(),
+  )
   if cfg.index.enabled {
     match @index.open_index(cfg.watch_dir, cfg.index, false) {
       Err(e) =>
@@ -498,17 +504,22 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         )
       Ok(h) => {
         index_handle.val = Some(h)
+        index_batcher.val = Some(@index.BatchIndex::new(h))
+        source_filter.val = @watch.SourceFilter::new(
+          db_path=h.db_path,
+          excludes=cfg.index.exclude,
+        )
         for l in @index.status_lines(h) {
           println("  " + l)
         }
         // 建库完成后再挂增量订阅，防丢事件（§5.2）
         let _ = bus.subscribe("*.*", fn(ev : @rx.TriggerEvent[@watch.FsEvent]) {
-          match index_handle.val {
+          match index_batcher.val {
             None => ()
-            Some(h2) => @index.apply_event(h2, ev.payload)
+            Some(b) => b.push(ev.payload)
           }
         })
-        println("  [index] 事件增量订阅已挂载")
+        println("  [index] 事件增量订阅已挂载（批量事务模式）")
       }
     }
   }
@@ -555,9 +566,10 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     // EP-01d：真实时钟驱动——rx 时间算子（debounce_real / timer）在真实
     // 时钟安装**并被驱动**后才按真实时间运行；缺驱动则 watch 防抖永不
     // 触发（潜在缺陷顺带修复）
-    let _ = group.spawn(async fn() {
-      @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS)
-    })
+    // [CPU-PROBE] 暂时停用时钟驱动，验证 async 定时器等待是否为空转来源
+    // let _ = group.spawn(async fn() {
+    //   @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS)
+    // })
     // ⚠️ 方案 B（vector-index-design §2）：规则文件目录 + watch_dir 合并为
     // **单个监控任务**。rx 的 watch 订阅是同步阻塞轮询（Sleep() 永不
     // yield），MoonBit 协作式 async 下多 watch 任务会互相饿死（双 watch
@@ -580,6 +592,13 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         bus,
         debounce_ms=cfg.debounce_ms.to_int64(),
         paused=state.paused,
+        source_filter=source_filter.val,
+        on_tick=fn() {
+          match index_batcher.val {
+            None => ()
+            Some(b) => b.flush()
+          }
+        },
       )
     })
     // P3：TTL 到期清扫任务——按真实时间周期扫追踪表，把到期产物移入
@@ -1310,8 +1329,9 @@ fn cmd_search(args : CliArgs) -> Int32 {
     )
     return EXIT_INDEX_DISABLED
   }
-  // 5. 打开索引（存在库时增量校验，walk 未完成会自动补全）
-  match @index.open_index(watch_dir, cfg.index, false) {
+  // 5. 打开索引（--db 显式覆盖配置库路径；存在库时增量校验，walk 未完成会自动补全）
+  let idx_cfg : @config.IndexConfig = { ..cfg.index, db_path, }
+  match @index.open_index(watch_dir, idx_cfg, false) {
     Err(e) => {
       println("✗ 索引库不可用：" + e)
       println(

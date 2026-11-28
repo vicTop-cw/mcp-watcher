@@ -41,6 +41,10 @@ pub fn open_index(
     None => Err("SQLite 打开失败: " + db_path)
     Some(db) => {
       init_schema(db)
+      // 每次 open 视为新库生命周期起点：FTS 能力探测缓存必须失效重探
+      fts_cap_reset()
+      // v2：库里不再存 rel_path，检索时按 meta.root 前缀实时推导，故每次 open 刷新
+      set_meta(db, "root", normalize_slash(watch_dir))
       let state = get_meta(db, "walk_state")
       let cnt = node_count(db)
       if rebuild || state != Some("done") || cnt == 0L {

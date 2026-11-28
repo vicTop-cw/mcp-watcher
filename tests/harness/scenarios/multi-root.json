@@ -1,0 +1,29 @@
+{
+  "name": "multi-root",
+  "description": "T0r15/16 方案 B 双根探针：规则文件所在目录（根 B）在主监控目录（根 A）之外，daemon 应把它并入监控根；两个根下的文件变更事件都必须到达并触发各自规则",
+  "ops": [
+    { "op": "create", "path": "probe_a.txt", "content": "root A probe (watch_dir)" },
+    { "op": "sleep", "ms": 800 },
+    { "op": "create", "path": "../scenarios/probe_b.txt", "content": "root B probe (rules dir)" },
+    { "op": "sleep", "ms": 800 },
+    { "op": "delete", "path": "../scenarios/probe_b.txt" }
+  ],
+  "expect": [
+    {
+      "rule_id": "root-a-probe",
+      "event": "create",
+      "path": "probe_a.txt",
+      "action_type": "command",
+      "exit": 0,
+      "stdout": { "$contains": "root-a-probe" }
+    },
+    {
+      "rule_id": "root-b-probe",
+      "event": "create",
+      "path": "probe_b.txt",
+      "action_type": "command",
+      "exit": 0,
+      "stdout": { "$contains": "root-b-probe" }
+    }
+  ]
+}

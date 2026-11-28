@@ -72,12 +72,14 @@ pub fn ensure_dir(path : String) -> Bool {
 }
 
 ///|
+/// 节点写入语句：rowid 绑 NULL 时自增，绑旧值则原地替换（保持 rowid 稳定）
+const UPSERT_NODE_SQL : String = "INSERT OR REPLACE INTO fs_nodes(rowid, path, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
+
+///|
 /// upsert 节点（已在事务内）；返回实际 rowid
 pub fn upsert_node(
   db : @sqlite.Database,
   path : String,
-  rel_path : String,
-  parent : String?,
   depth : Int32,
   node_type : String,
   size : Int64,
@@ -85,66 +87,33 @@ pub fn upsert_node(
   ctime : Int64,
   ext : String,
 ) -> Int64 {
-  // 旧 rowid（保持稳定，避免 fts 残留）
+  // 旧 rowid（保持稳定，避免 fts 残留）；不存在则绑 NULL 交给 SQLite 自增
   let old_rowid = rowid_of(db, path)
-  let mut rowid = 0L
-  if old_rowid is Some(rowid_val) {
-    let stmt = db.prepare(
-      "INSERT OR REPLACE INTO fs_nodes(rowid, path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    if stmt is Some(st0) {
-      let st = st0
-      let _ = st.bind(1, @sqlite.SqlValue::Int64(rowid_val))
+  match db.prepare(UPSERT_NODE_SQL) {
+    None => old_rowid.unwrap_or(0L)
+    Some(st) => {
+      let rowid_bind = match old_rowid {
+        Some(r) => @sqlite.SqlValue::Int64(r)
+        None => @sqlite.SqlValue::Null
+      }
+      let _ = st.bind(1, rowid_bind)
       let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
-      let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(rel_path)))
-      let _ = st.bind(
-        4,
-        if parent is Some(p) {
-          @sqlite.SqlValue::Text(@utf8.encode(p))
-        } else {
-          @sqlite.SqlValue::Null
-        },
-      )
-      let _ = st.bind(5, @sqlite.SqlValue::Int(depth))
-      let _ = st.bind(6, @sqlite.SqlValue::Text(@utf8.encode(node_type)))
-      let _ = st.bind(7, @sqlite.SqlValue::Int64(size))
-      let _ = st.bind(8, @sqlite.SqlValue::Int64(mtime))
-      let _ = st.bind(9, @sqlite.SqlValue::Int64(ctime))
-      let _ = st.bind(10, @sqlite.SqlValue::Text(@utf8.encode(ext)))
+      let _ = st.bind(3, @sqlite.SqlValue::Int(depth))
+      let _ = st.bind(4, @sqlite.SqlValue::Text(@utf8.encode(node_type)))
+      let _ = st.bind(5, @sqlite.SqlValue::Int64(size))
+      let _ = st.bind(6, @sqlite.SqlValue::Int64(mtime))
+      let _ = st.bind(7, @sqlite.SqlValue::Int64(ctime))
+      let _ = st.bind(8, @sqlite.SqlValue::Text(@utf8.encode(ext)))
       let _ = st.execute()
       st.finalize()
+      let rowid = match old_rowid {
+        Some(r) => r
+        None => db.last_insert_rowid()
+      }
+      fts_upsert(db, rowid, path, "")
+      rowid
     }
-    rowid = rowid_val
-    fts_upsert(db, rowid, path, rel_path)
-  } else {
-    let stmt = db.prepare(
-      "INSERT INTO fs_nodes(path, rel_path, parent, depth, type, size, mtime, ctime, ext) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    if stmt is Some(st0) {
-      let st = st0
-      let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
-      let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(rel_path)))
-      let _ = st.bind(
-        3,
-        if parent is Some(p) {
-          @sqlite.SqlValue::Text(@utf8.encode(p))
-        } else {
-          @sqlite.SqlValue::Null
-        },
-      )
-      let _ = st.bind(4, @sqlite.SqlValue::Int(depth))
-      let _ = st.bind(5, @sqlite.SqlValue::Text(@utf8.encode(node_type)))
-      let _ = st.bind(6, @sqlite.SqlValue::Int64(size))
-      let _ = st.bind(7, @sqlite.SqlValue::Int64(mtime))
-      let _ = st.bind(8, @sqlite.SqlValue::Int64(ctime))
-      let _ = st.bind(9, @sqlite.SqlValue::Text(@utf8.encode(ext)))
-      let _ = st.execute()
-      st.finalize()
-    }
-    rowid = db.last_insert_rowid()
-    fts_upsert(db, rowid, path, rel_path)
   }
-  rowid
 }
 
 ///|
@@ -188,21 +157,9 @@ pub fn upsert_path(
       }
       let rel = rel_of(watch_dir, path)
       let depth = depth_of(path) - depth_of(watch_dir)
-      let parent = parent_of(path)
       let ty = if i.is_dir { "dir" } else { "file" }
       let ext = if i.is_dir { "" } else { ext_of(path) }
-      let _ = upsert_node(
-        db,
-        path,
-        rel,
-        parent,
-        depth,
-        ty,
-        i.size,
-        i.mtime,
-        i.ctime,
-        ext,
-      )
+      let _ = upsert_node(db, path, depth, ty, i.size, i.mtime, i.ctime, ext)
       // 目录：子文件夹内嵌补扫（§5.3）
       if i.is_dir {
         walk_subtree(db, cfg, db_path, watch_dir, path, rel, depth)
@@ -247,33 +204,22 @@ pub fn rename_node(
   let delta = depth_of(new) - depth_of(old)
   for r in rows {
     let oldp = r.0
-    let depth = r.2
+    let depth = r.1
     let suffix = if oldp == old {
       ""
     } else {
       oldp[old.length():oldp.length()].to_owned()
     }
     let newp = new + suffix
-    // parent 需要重算：newp 的父目录 = 上一级路径；直接按段截取
-    let new_parent = parent_of(newp)
-    let new_rel = rel_of(watch_dir, newp)
     let new_depth = depth + delta
     let stmt = db.prepare(
-      "UPDATE fs_nodes SET path = ?, parent = ?, rel_path = ?, depth = ? WHERE path = ?",
+      "UPDATE fs_nodes SET path = ?, depth = ? WHERE path = ?",
     )
     if stmt is Some(st0) {
       let st = st0
       let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(newp)))
-      let _ = st.bind(
-        2,
-        match new_parent {
-          Some(p) => @sqlite.SqlValue::Text(@utf8.encode(p))
-          None => @sqlite.SqlValue::Null
-        },
-      )
-      let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(new_rel)))
-      let _ = st.bind(4, @sqlite.SqlValue::Int(new_depth))
-      let _ = st.bind(5, @sqlite.SqlValue::Text(@utf8.encode(oldp)))
+      let _ = st.bind(2, @sqlite.SqlValue::Int(new_depth))
+      let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(oldp)))
       let _ = st.execute()
       st.finalize()
     }
@@ -281,7 +227,7 @@ pub fn rename_node(
     let rowid = rowid_of(db, oldp)
     if rowid is Some(v) {
       fts_delete(db, v)
-      fts_upsert(db, v, newp, new_rel)
+      fts_upsert(db, v, newp, rel_of(watch_dir, newp))
     }
   }
 }
@@ -315,8 +261,6 @@ fn walk_subtree(
         let _ = upsert_node(
           db,
           child,
-          child_rel,
-          Some(dir),
           depth + 1,
           ty,
           i.size,
@@ -381,10 +325,10 @@ fn ext_of(path : String) -> String {
 fn select_under_rows(
   db : @sqlite.Database,
   path : String,
-) -> Array[(String, String, Int32)] {
-  let out : Array[(String, String, Int32)] = []
+) -> Array[(String, Int32)] {
+  let out : Array[(String, Int32)] = []
   let stmt = db.prepare(
-    "SELECT path, rel_path, depth FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%' ORDER BY depth",
+    "SELECT path, depth FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%' ORDER BY depth",
   )
   if stmt is Some(st0) {
     let st = st0
@@ -392,12 +336,11 @@ fn select_under_rows(
     let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
     while st.step() {
       let p = bytes_to_str(st.column_text(0))
-      let r = bytes_to_str(st.column_text(1))
-      let d = match st.column(2) {
+      let d = match st.column(1) {
         @sqlite.SqlValue::Int(x) => x
         _ => 0
       }
-      out.push((p, r, d))
+      out.push((p, d))
     }
     st.finalize()
   }

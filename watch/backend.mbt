@@ -398,10 +398,14 @@ pub async fn spawn_watch_task_multi(
   bus : @rx.EventBus[FsEvent],
   debounce_ms~ : Int64,
   paused~ : Ref[Bool] = Ref::Ref(false),
+  source_filter~ : SourceFilter = SourceFilter::inactive(),
+  on_tick~ : () -> Unit = fn() { () },
 ) -> Unit {
   @async.with_task_group(fn(group : @async.TaskGroup) {
     let _ = group.spawn(async fn() {
-      watch_dispatch(roots, recursive, bus, debounce_ms, paused)
+      watch_dispatch(
+        roots, recursive, bus, debounce_ms, paused, source_filter, on_tick,
+      )
     })
   })
 }
@@ -415,8 +419,12 @@ async fn watch_dispatch(
   bus : @rx.EventBus[FsEvent],
   debounce_ms : Int64,
   paused : Ref[Bool],
+  source_filter : SourceFilter,
+  on_tick : () -> Unit,
 ) -> Unit {
-  watch_loop_native(roots, recursive, bus, debounce_ms, paused)
+  watch_loop_native(
+    roots, recursive, bus, debounce_ms, paused, source_filter, on_tick,
+  )
 }
 
 ///|
@@ -428,7 +436,10 @@ async fn watch_dispatch(
   bus : @rx.EventBus[FsEvent],
   debounce_ms : Int64,
   paused : Ref[Bool],
+  source_filter : SourceFilter,
+  on_tick : () -> Unit,
 ) -> Unit {
+  let _ = (source_filter, on_tick)
   @async.sleep(0)
   subscribe_watch_multi(roots, recursive, bus, debounce_ms~, paused~)
 }
@@ -443,8 +454,18 @@ pub async fn spawn_watch_task(
   bus : @rx.EventBus[FsEvent],
   debounce_ms~ : Int64,
   paused~ : Ref[Bool] = Ref::Ref(false),
+  source_filter~ : SourceFilter = SourceFilter::inactive(),
+  on_tick~ : () -> Unit = fn() { () },
 ) -> Unit {
-  spawn_watch_task_multi([path], recursive, bus, debounce_ms~, paused~)
+  spawn_watch_task_multi(
+    [path],
+    recursive,
+    bus,
+    debounce_ms~,
+    paused~,
+    source_filter~,
+    on_tick~,
+  )
 }
 
 ///|

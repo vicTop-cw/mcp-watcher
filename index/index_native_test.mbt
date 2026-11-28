@@ -90,7 +90,7 @@ async test "schema: init and meta round-trip" {
   let db = @sqlite.Database::open(":memory:").unwrap()
   defer db.close()
   @index.init_schema(db)
-  assert_true(@index.meta_schema_version() == "1")
+  assert_true(@index.meta_schema_version() == "2")
   @index.set_meta(db, "walk_state", "done")
   assert_true(@index.get_meta(db, "walk_state") == Some("done"))
   assert_true(@index.node_count(db) == 0L)
@@ -187,6 +187,69 @@ async test "apply_event: create modify delete keep index in sync" {
       assert_true(@index.node_count(h.db) == 1L)
       let gone = @index.search(h.db, mk_opts("new.md", "", "", 0L, 0L, 0))
       assert_true(gone.length() == 0)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// A 组优化 ③：批量事务回归网——一个 tick 的多个事件应合并进单事务，
+// flush 前即可读（同连接可见），flush 后清零且数据不重不漏。
+async test "batch: 事件合并单事务，flush 后可读且幂等" {
+  let base = setup_base("index-test-batch")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/seed.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let before = @index.node_count(h.db)
+      let b = @index.BatchIndex::new(h)
+      // 同 tick 三条 create 事件，均落在未提交批内
+      for name in ["b1.md", "b2.md", "b3.md"] {
+        let p = base + "/" + name
+        @fs.write_file(p, "x")
+        b.push(@watch.FsEvent::new(@config.EventType::Create, p, false, 0, 1))
+      }
+      assert_true(b.pending_count() == 3)
+      assert_true(@index.node_count(h.db) == before + 3L)
+      // 重复 push 同路径（去抖后再到）应为幂等 upsert，不增行
+      let again = base + "/b1.md"
+      b.push(@watch.FsEvent::new(@config.EventType::Modify, again, false, 0, 2))
+      assert_true(b.pending_count() == 4)
+      b.flush()
+      assert_true(b.pending_count() == 0)
+      assert_true(@index.node_count(h.db) == before + 3L)
+      // 空批 flush 为空操作（tick 无事件时的常态）
+      b.flush()
+      assert_true(@index.node_count(h.db) == before + 3L)
+      let hit = @index.search(h.db, mk_opts("b2.md", "", "", 0L, 0L, 0))
+      assert_true(hit.length() == 1)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// 批量上限兜底：达到 max_batch 立即提交，避免单个写事务过长
+async test "batch: 达到上限自动提交" {
+  let base = setup_base("index-test-batch-limit")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/seed.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let before = @index.node_count(h.db)
+      let b = @index.BatchIndex::with_limit(h, max_batch=2)
+      let p1 = base + "/l1.md"
+      @fs.write_file(p1, "x")
+      b.push(@watch.FsEvent::new(@config.EventType::Create, p1, false, 0, 1))
+      assert_true(b.pending_count() == 1)
+      let p2 = base + "/l2.md"
+      @fs.write_file(p2, "x")
+      b.push(@watch.FsEvent::new(@config.EventType::Create, p2, false, 0, 1))
+      // 达上限即自动提交，待提交清空
+      assert_true(b.pending_count() == 0)
+      assert_true(@index.node_count(h.db) == before + 2L)
       @index.close(h)
     }
   }

@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "watch_id": "harness-multi-root",
+  "watch_dir": ".watch",
+  "recursive": true,
+  "debounce_ms": 0,
+  "rules": [
+    {
+      "id": "root-a-probe",
+      "events": [
+        "create"
+      ],
+      "patterns": [
+        "probe_a.txt"
+      ],
+      "exclude": [],
+      "condition": null,
+      "actions": [
+        {
+          "kind": "command",
+          "argv": [
+            "cmd",
+            "/c",
+            "echo",
+            "root-a-probe"
+          ],
+          "target": null,
+          "body": null
+        }
+      ],
+      "stop_after": false
+    },
+    {
+      "id": "root-b-probe",
+      "events": [
+        "create"
+      ],
+      "patterns": [
+        "probe_b.txt"
+      ],
+      "exclude": [],
+      "condition": null,
+      "actions": [
+        {
+          "kind": "command",
+          "argv": [
+            "cmd",
+            "/c",
+            "echo",
+            "root-b-probe"
+          ],
+          "target": null,
+          "body": null
+        }
+      ],
+      "stop_after": false
+    }
+  ],
+  "extensions": [],
+  "logging": {
+    "enabled": false,
+    "level": "info",
+    "file": ""
+  },
+  "allowed_programs": [
+    "cmd"
+  ]
+}

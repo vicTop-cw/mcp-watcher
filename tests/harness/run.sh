@@ -60,7 +60,8 @@ echo "=== 启动 server（test-mode，stop-after=${STOP_AFTER}） ==="
   --watch-dir "${WATCH_DIR}" \
   --results "${RESULTS_FILE}" \
   --ready "${READY_FILE}" \
-  --stop-after "${STOP_AFTER}" &
+  --stop-after "${STOP_AFTER}" \
+  > "${SCRIPT_DIR}/.server.out.txt" 2> "${SCRIPT_DIR}/.server.err.txt" &
 SERVER_PID=$!
 
 echo "=== 等待服务器就绪 ==="
@@ -87,7 +88,22 @@ echo "=== 运行触发器（独立进程） ==="
 python3 "${SCRIPT_DIR}/trigger.py" --dir "${WATCH_DIR}" --scenario "${SCENARIO_FILE}"
 
 echo "=== 等待服务器优雅退出（stop-after） ==="
-wait "${SERVER_PID}"
+# 有界等待：事件丢失等缺陷会让 server 永远到不了 stop-after，
+# 无界 wait 会把整个门禁挂死（2026-11-28 e2e basic 复现）；
+# 超时判 FAIL 并附 server 输出尾部，快速失败而非冻结。
+WAIT_LIMIT=180
+waited=0
+while kill -0 "${SERVER_PID}" 2>/dev/null; do
+  if [ "${waited}" -ge "${WAIT_LIMIT}" ]; then
+    echo "服务器 ${WAIT_LIMIT}s 内未达 stop-after 退出（事件可能丢失），强制终止"
+    kill "${SERVER_PID}" 2>/dev/null || true
+    [ -f "${SCRIPT_DIR}/.server.out.txt" ] && tail -n 20 "${SCRIPT_DIR}/.server.out.txt"
+    exit 1
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+wait "${SERVER_PID}" 2>/dev/null || true
 echo "服务器已退出"
 
 echo "=== 验证结果 ==="

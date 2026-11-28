@@ -66,8 +66,6 @@ pub fn full_walk(
             let _ = upsert_node(
               db,
               child,
-              child_rel,
-              Some(d),
               depth + 1,
               "dir",
               0L,
@@ -81,8 +79,6 @@ pub fn full_walk(
             let _ = upsert_node(
               db,
               child,
-              child_rel,
-              Some(d),
               depth + 1,
               "file",
               i.size,

@@ -31,32 +31,31 @@ pub fn search(db : @sqlite.Database, opts : SearchOptions) -> Array[Node] {
     i = i + 1
   }
   let out : Array[Node] = []
+  // schema v2 不再存 rel_path / parent：rel 由 meta.root 前缀算出，parent 由 path 截末段
+  let root = get_meta(db, "root").unwrap_or("")
   while st.step() {
-    out.push(read_node(st))
+    out.push(read_node(st, root))
   }
   st.finalize()
   out
 }
 
 ///|
-fn read_node(st : @sqlite.Statement) -> Node {
+fn read_node(st : @sqlite.Statement, root : String) -> Node {
   let p = bytes_to_str(st.column_text(1))
-  let r = bytes_to_str(st.column_text(2))
-  let par = st.column_text(3)
-  let parent = if par.length() == 0 { None } else { Some(bytes_to_str(par)) }
-  let dep = match st.column(4) {
+  let dep = match st.column(2) {
     @sqlite.SqlValue::Int(x) => x
     _ => 0
   }
-  let ty = bytes_to_str(st.column_text(5))
-  let size = int64_col(st, 6)
-  let mtime = int64_col(st, 7)
-  let ctime = int64_col(st, 8)
-  let ext = bytes_to_str(st.column_text(9))
+  let ty = bytes_to_str(st.column_text(3))
+  let size = int64_col(st, 4)
+  let mtime = int64_col(st, 5)
+  let ctime = int64_col(st, 6)
+  let ext = bytes_to_str(st.column_text(7))
   {
     path: p,
-    rel_path: r,
-    parent,
+    rel_path: rel_of(root, p),
+    parent: parent_of(p),
     depth: dep,
     node_type: ty,
     size,
@@ -92,9 +91,8 @@ fn build_sql(
       binds.push(@sqlite.SqlValue::Text(@utf8.encode(fts_query(opts.keyword))))
       binds.push(@sqlite.SqlValue::Text(@utf8.encode("%" + opts.keyword + "%")))
     } else {
-      // 无 FTS 能力：降级为 LIKE（path / rel_path 双列，贴近原并集语义）
-      conditions.push("(path LIKE ? OR rel_path LIKE ?)")
-      binds.push(@sqlite.SqlValue::Text(@utf8.encode("%" + opts.keyword + "%")))
+      // 无 FTS 能力：降级为 LIKE（v2 只存绝对 path，单列即可覆盖原双列语义）
+      conditions.push("path LIKE ?")
       binds.push(@sqlite.SqlValue::Text(@utf8.encode("%" + opts.keyword + "%")))
     }
   }
@@ -129,7 +127,7 @@ fn build_sql(
   }
   let limit = if opts.limit <= 0 { -1 } else { opts.limit }
   binds.push(@sqlite.SqlValue::Int(limit))
-  let sql = "SELECT rowid, path, rel_path, parent, depth, type, size, mtime, ctime, ext FROM fs_nodes WHERE " +
+  let sql = "SELECT rowid, path, depth, type, size, mtime, ctime, ext FROM fs_nodes WHERE " +
     where_sql +
     " ORDER BY path LIMIT ?"
   (sql, binds)

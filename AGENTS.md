@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 9f2a11add43fbf12a546606fb2b962ab_3ea9588eead911f1961f525400f8a581
+    ReservedCode1: IS+gzJ1JHpL23PbnnpyxUy+25aznxd8Za+5tNxlvFNKKkos6lDlAKRHxN5yVe2r4C64NIdoRge4C5bj00zAk5Kdi0wQfky+EH2m9EcCThM+pFUJTucQmjYM0/tMoE2lWsIvDTOlJPYNvQkfxjyGUfLyx0o1AmWCQ6OSYUl2NOhlpIpNdZFvCZb1j7yY=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 9f2a11add43fbf12a546606fb2b962ab_3ea9588eead911f1961f525400f8a581
+    ReservedCode2: IS+gzJ1JHpL23PbnnpyxUy+25aznxd8Za+5tNxlvFNKKkos6lDlAKRHxN5yVe2r4C64NIdoRge4C5bj00zAk5Kdi0wQfky+EH2m9EcCThM+pFUJTucQmjYM0/tMoE2lWsIvDTOlJPYNvQkfxjyGUfLyx0o1AmWCQ6OSYUl2NOhlpIpNdZFvCZb1j7yY=
+---
+
 # AGENTS.md — mcp-watcher
 
 > 面向 AI 助手与维护者的操作手册。定位与设计动机见 `README.md`，规则 DSL 见 `workbuddy/plan/config-schema.md`。
@@ -135,3 +146,4 @@ moon build --target native   # 产物 _build/native/debug/build/cmd/main/main.ex
 - 重新构建前先 `stop` 两个守护，否则 `LNK1104: 无法打开 main.exe`（文件被运行中的进程占用）。
 - 索引包单测：`moon test --target native -p vicTop-cw/mcp-watcher/index`。
 - 改动涉及 `index/fts.mbt` 的 FTS 能力判定时，务必保留"运行期 MATCH prepare 探测"：只查 `sqlite_master` 的建表 SQL 不足以证明运行期 fts5 模块可用，`prepare` 失败会让整条检索语句恒返回空且无报错（已踩过，勿回退）。
+*（内容由AI生成，仅供参考）*

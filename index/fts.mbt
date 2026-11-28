@@ -14,11 +14,39 @@
 /// 检索与同步；否则整体退化为 path LIKE 检索（功能可用、无幽灵、无静默）。
 
 ///|
-/// 既有 fs_fts 的结构是否可用于检索与删除同步
+/// 能力探测结果缓存：0 = 未探测、1 = 可用、2 = 不可用
+let fts_cap_cache : Ref[Int32] = Ref::Ref(0)
+
+///|
+/// 清空能力探测缓存（库结构变更或换库时调用）
+pub fn fts_cap_reset() -> Unit {
+  fts_cap_cache.val = 0
+}
+
+///|
+/// 既有 fs_fts 的结构是否可用于检索与删除同步（带缓存）
 ///
 /// 判据：sqlite_master 中 fs_fts 的建表 SQL 含 contentless_delete=1。
 /// 表不存在（未建 / 建表失败）或为旧结构（无该选项）→ false。
+///
+/// 库结构在一次 open 生命周期内不变，故探测一次后复用结果。原实现被
+/// fts_upsert / fts_delete 逐节点调用，一次目录级事件会触发 O(节点数) 次
+/// sqlite_master 查询与 MATCH 语句 prepare 试错，是索引写入路径的主要开销。
 pub fn fts_searchable(db : @sqlite.Database) -> Bool {
+  match fts_cap_cache.val {
+    1 => true
+    2 => false
+    _ => {
+      let ok = fts_probe(db)
+      fts_cap_cache.val = if ok { 1 } else { 2 }
+      ok
+    }
+  }
+}
+
+///|
+/// 未缓存的真实探测（原 fts_searchable 实现）
+fn fts_probe(db : @sqlite.Database) -> Bool {
   let stmt = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'fs_fts'")
   if stmt is None {
     return false
@@ -75,6 +103,8 @@ pub fn fts_mode(db : @sqlite.Database) -> FtsMode {
 ///     由下一次 walk 全量重建，避免旧倒排与新结构混用；
 ///   - 运行期 sqlite 不支持该选项（或未编译 FTS5）：DROP 残留表，退化为 LIKE 检索。
 pub fn ensure_fts(db : @sqlite.Database) -> FtsMode {
+  // 结构可能被本函数改写，探测结果必须失效重探
+  fts_cap_reset()
   if fts_table_exists(db) {
     if fts_searchable(db) {
       return FtsFull
