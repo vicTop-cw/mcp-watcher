@@ -4,12 +4,20 @@ import {
   "vicTop-cw/RX-MBT/rx",
   "moonbitlang/core/debug",
   "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
 }
 
 options(
   targets: {
     // EP-03：递归 js 监控源（extern "js" 仅 js 目标可编译）
     "watcher_js_rec.mbt": [ "js" ],
+    // P0 修复：native 自建拉取循环（extern "c" 仅 native 目标可编译）
+    "watch_native_loop.mbt": [ "native" ],
   },
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
 )
+
+// watch_native_loop.mbt 仅在 native 编译，js/wasm 下 utf8 包自然"未使用"——
+// 关闭 unused_package 告警（-29）以免门禁噪音。
+
+warnings = "-29"

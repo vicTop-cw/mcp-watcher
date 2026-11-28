@@ -29,6 +29,13 @@ pub fn fts_searchable(db : @sqlite.Database) -> Bool {
     ok = bytes_to_str(st.column_text(0)).contains("contentless_delete=1")
   }
   st.finalize()
+  // 结构合规之后仍需运行期探测：sqlite3 运行库未编译 FTS5 时，建表可能成功过
+  // （或库由别的运行时创建），但 MATCH 语句 prepare 会 "no such module: fts5"
+  // → 检索语句恒 prepare 失败 → search 返回空且无报错。仅有结构判定不足以
+  // 证明可用，必须真的 prepare 一次带 MATCH 的语句。
+  if ok {
+    ok = fts_table_exists(db)
+  }
   ok
 }
 

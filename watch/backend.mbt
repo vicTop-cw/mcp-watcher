@@ -400,10 +400,37 @@ pub async fn spawn_watch_task_multi(
   paused~ : Ref[Bool] = Ref::Ref(false),
 ) -> Unit {
   @async.with_task_group(fn(group : @async.TaskGroup) {
-    let _ = group.spawn(fn() {
-      subscribe_watch_multi(roots, recursive, bus, debounce_ms~, paused~)
+    let _ = group.spawn(async fn() {
+      watch_dispatch(roots, recursive, bus, debounce_ms, paused)
     })
   })
+}
+
+///|
+/// native：走自建 async 拉取循环（去抖在本包内实现，不依赖真实时钟驱动）
+#cfg(target="native")
+async fn watch_dispatch(
+  roots : Array[String],
+  recursive : Bool,
+  bus : @rx.EventBus[FsEvent],
+  debounce_ms : Int64,
+  paused : Ref[Bool],
+) -> Unit {
+  watch_loop_native(roots, recursive, bus, debounce_ms, paused)
+}
+
+///|
+/// 其余目标：沿用 rx 订阅链（js 事件源不阻塞，去抖算子可正常被驱动）
+#cfg(not(target="native"))
+async fn watch_dispatch(
+  roots : Array[String],
+  recursive : Bool,
+  bus : @rx.EventBus[FsEvent],
+  debounce_ms : Int64,
+  paused : Ref[Bool],
+) -> Unit {
+  @async.sleep(0)
+  subscribe_watch_multi(roots, recursive, bus, debounce_ms~, paused~)
 }
 
 ///|
