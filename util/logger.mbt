@@ -9,7 +9,7 @@
 //   - 日志文件可指定文件夹
 //
 // 设计：
-//   - 内存缓冲日志，定期刷盘（当前为 no-op，因为 @mon 包不提供文件写入 API）
+//   - 内存环形缓冲：超过 max_buffer_size 自动丢弃最旧条目；落盘由上层调用 drain() 取走
 //   - 日志格式：JSONL（每行一条 JSON 记录）
 // ============================================================================
 
@@ -141,8 +141,8 @@ pub fn RuleTriggerLog::set_end_time(
 pub(all) struct Logger {
   /// 日志配置
   config : @config.LoggingConfig
-  /// 内存日志缓冲区
-  buffer : Array[RuleTriggerLog]
+  /// 内存日志缓冲区（Ref：log_trigger 需原地追加与轮转，值类型数组无法回写）
+  buffer : Ref[Array[RuleTriggerLog]]
   /// 缓冲区最大条目数（默认 LOGGER_BUFFER_CAPACITY，达到后触发轮转）
   max_buffer_size : Int32
 }
@@ -152,7 +152,7 @@ pub(all) struct Logger {
 ///|
 /// 构造日志记录器
 pub fn Logger::new(config : @config.LoggingConfig) -> Logger {
-  { config, buffer: [], max_buffer_size: LOGGER_BUFFER_CAPACITY, }
+  { config, buffer: Ref::Ref([]), max_buffer_size: LOGGER_BUFFER_CAPACITY, }
 }
 
 ///|
@@ -178,22 +178,45 @@ pub fn Logger::log_trigger(
   )
   // 如果日志启用，添加到缓冲区
   if self.config.enabled {
-    let mut new_buffer = self.buffer.copy()
-    new_buffer.push(log)
-    // 检查缓冲区大小，触发轮转
-    if new_buffer.length() > self.max_buffer_size {
-      // 轮转：保留最近的 max_buffer_size 条日志
-      let start_idx = new_buffer.length() - self.max_buffer_size
-      let rotated : Array[RuleTriggerLog] = []
-      for i in start_idx..<new_buffer.length() {
-        rotated.push(new_buffer.at(i))
+    let cap = self.max_buffer_size
+    if cap <= 0 {
+      // 容量非正视为不缓存：避免旧实现按 cap 计算下标越界（start_idx 为负）
+      self.buffer.val = []
+    } else {
+      self.buffer.val.push(log)
+      // 检查缓冲区大小，触发轮转：只保留最近 cap 条
+      if self.buffer.val.length() > cap {
+        let buf = self.buffer.val
+        let start_idx = buf.length() - cap
+        let rotated : Array[RuleTriggerLog] = []
+        for i in start_idx..<buf.length() {
+          rotated.push(buf.at(i))
+        }
+        self.buffer.val = rotated
       }
-      new_buffer = rotated
     }
-    // 更新缓冲区（注意：这里无法修改 self，需要返回新的 Logger）
-    // 当前实现为 no-op，实际需要 Ref 或可变引用
   }
   log
+}
+
+///|
+/// 读取缓冲区快照（只读拷贝，不影响缓冲内容）
+pub fn Logger::snapshot(self : Logger) -> Array[RuleTriggerLog] {
+  self.buffer.val.copy()
+}
+
+///|
+/// 取走并清空缓冲区（供上层落盘 JSONL；返回顺序即写入顺序）
+pub fn Logger::drain(self : Logger) -> Array[RuleTriggerLog] {
+  let out = self.buffer.val.copy()
+  self.buffer.val = []
+  out
+}
+
+///|
+/// 缓冲区当前条目数
+pub fn Logger::buffer_len(self : Logger) -> Int32 {
+  self.buffer.val.length()
 }
 
 ///|
