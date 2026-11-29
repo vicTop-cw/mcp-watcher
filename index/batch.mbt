@@ -20,7 +20,11 @@
 pub struct BatchIndex {
   h : IndexHandle
   mut in_txn : Bool
+  // 累计投递的事件（诊断计数 + 提交失败时的重放依据，保持 push 次数语义）
   mut applied : Array[@watch.FsEvent]
+  // 批内按路径去重：同一路径一个批只执行最新一次动作
+  mut order : Array[String]
+  mut latest : Map[String, @watch.FsEvent]
   max_batch : Int32
 }
 
@@ -40,6 +44,8 @@ pub fn BatchIndex::with_limit(
     h,
     in_txn: false,
     applied: [],
+    order: [],
+    latest: Map([]),
     max_batch: if max_batch <= 0 {
       512
     } else {
@@ -73,7 +79,12 @@ pub fn BatchIndex::push(self : BatchIndex, ev : @watch.FsEvent) -> Unit {
     let _ = txn_begin(self.h.db)
     self.in_txn = true
   }
-  apply_one(self.h, ev)
+  // 动作延迟到 flush 执行：同一路径在本批内多次到达（编辑器保存、编译产物
+  // 反复 touch）只保留最新一次，避免 N 次重复 upsert 把同一行写 N 遍。
+  if self.latest.get(ev.path) is None {
+    self.order.push(ev.path)
+  }
+  self.latest.set(ev.path, ev)
   self.applied.push(ev)
   if self.applied.length() >= self.max_batch {
     self.flush()
@@ -86,9 +97,22 @@ pub fn BatchIndex::flush(self : BatchIndex) -> Unit {
   if !self.in_txn {
     return
   }
-  let evs = self.applied
+  let order = self.order
+  let latest = self.latest
   self.applied = []
+  self.order = []
+  self.latest = Map([])
   self.in_txn = false
+  let deduped : Array[@watch.FsEvent] = []
+  for bp in order {
+    match latest.get(bp) {
+      Some(ev) => {
+        apply_one(self.h, ev)
+        deduped.push(ev)
+      }
+      None => ()
+    }
+  }
   match txn_commit(self.h.db) {
     true => ()
     false => {
@@ -96,10 +120,10 @@ pub fn BatchIndex::flush(self : BatchIndex) -> Unit {
       record_error(
         self.h.db,
         "批量事务提交失败（" +
-        evs.length().to_string() +
+        deduped.length().to_string() +
         " 条）；回退逐条重放",
       )
-      for ev in evs {
+      for ev in deduped {
         apply_event(self.h, ev)
       }
     }

@@ -211,13 +211,15 @@ async test "batch: 事件合并单事务，flush 后可读且幂等" {
         b.push(@watch.FsEvent::new(@config.EventType::Create, p, false, 0, 1))
       }
       assert_true(b.pending_count() == 3)
-      assert_true(@index.node_count(h.db) == before + 3L)
-      // 重复 push 同路径（去抖后再到）应为幂等 upsert，不增行
+      // A4：批内动作延迟到 flush 执行（同路径只写一次），flush 前不进库
+      assert_true(@index.node_count(h.db) == before)
+      // 同一路径在一个批内再次到达（去抖后再到）只保留最新一次动作
       let again = base + "/b1.md"
       b.push(@watch.FsEvent::new(@config.EventType::Modify, again, false, 0, 2))
       assert_true(b.pending_count() == 4)
       b.flush()
       assert_true(b.pending_count() == 0)
+      // 4 次 push 仅 3 个不同路径 → 落库 3 行，同路径未被重复写入
       assert_true(@index.node_count(h.db) == before + 3L)
       // 空批 flush 为空操作（tick 无事件时的常态）
       b.flush()
@@ -250,6 +252,85 @@ async test "batch: 达到上限自动提交" {
       // 达上限即自动提交，待提交清空
       assert_true(b.pending_count() == 0)
       assert_true(@index.node_count(h.db) == before + 2L)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// A 组优化 ⑤：级联删除改为 path 索引范围扫描后，
+// 前缀边界必须精确——同前缀的兄弟目录（a 与 a2）绝不能被误删。
+async test "delete: subtree cascade honors prefix boundary" {
+  let base = setup_base("index-test-prefix")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  let _ = @fs.mkdir(base + "/a/b", recursive=true, allow_exist=true)
+  let _ = @fs.mkdir(base + "/a2", recursive=true, allow_exist=true)
+  @fs.write_file(base + "/a/b/c.txt", "x")
+  @fs.write_file(base + "/a2/d.txt", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      // a + a/b + a/b/c.txt + a2 + a2/d.txt（根目录本身不入库）
+      assert_true(@index.node_count(h.db) == 5L)
+      @index.apply_event(
+        h,
+        @watch.FsEvent::new(@config.EventType::Delete, base + "/a", true, 0, 0),
+      )
+      // 只剩 a2 + a2/d.txt
+      assert_true(@index.node_count(h.db) == 2L)
+      assert_true(
+        @index.search(h.db, mk_opts("c.txt", "", "", 0L, 0L, 0)).length() == 0,
+      )
+      assert_true(
+        @index.search(h.db, mk_opts("d.txt", "", "", 0L, 0L, 0)).length() == 1,
+      )
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// A 组优化 ⑤ 回归：目录 delete 事件对 500 子节点的子树须一次范围删除到位，
+// 且同前缀兄弟（bulk / bulkx）不得被误删。库内路径统一为正斜杠（delete_path 侧
+// 会 normalize，这里直接用已规范化的虚拟前缀，避免测试自身制造混合分隔符）。
+async test "delete: 500-node subtree cascade clears exactly once" {
+  let base = setup_base("index-test-cascade-bulk")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let dir = "/bulkprobe"
+      let _ = @index.upsert_node(h.db, dir, 1, "dir", 0L, 0L, 0L, "")
+      for i = 0; i < 500; i = i + 1 {
+        let child = dir + "/f_" + i.to_string() + ".txt"
+        let _ = @index.upsert_node(h.db, child, 2, "file", 1L, 0L, 0L, "txt")
+      }
+      let sibling = "/bulkprobex"
+      let _ = @index.upsert_node(h.db, sibling, 1, "dir", 0L, 0L, 0L, "")
+      let _ = @index.upsert_node(
+        h.db,
+        sibling + "/keep.txt",
+        2,
+        "file",
+        1L,
+        0L,
+        0L,
+        "txt",
+      )
+      let before = @index.node_count(h.db)
+      assert_true(before == 503L)
+      @index.delete_path(h.db, dir)
+      assert_true(@index.node_count(h.db) == before - 501L)
+      assert_true(
+        @index.search(h.db, mk_opts("keep.txt", "", "", 0L, 0L, 0)).length() ==
+        1,
+      )
+      assert_true(
+        @index.search(h.db, mk_opts("f_1.txt", "", "", 0L, 0L, 0)).length() == 0,
+      )
+      // 幂等：重复删除同一目录不报错、不误伤兄弟
+      @index.delete_path(h.db, dir)
+      assert_true(@index.node_count(h.db) == before - 501L)
       @index.close(h)
     }
   }

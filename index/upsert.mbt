@@ -148,6 +148,9 @@ pub fn upsert_path(
   watch_dir : String,
   path : String,
 ) -> Unit {
+  // 事件源可能给反斜杠路径，索引统一存正斜杠，这里与 walk 结果对齐，
+  // 避免同一节点以两种形式各存一行（也保证 delete 的等值/范围匹配有效）。
+  let path = normalize_slash(path)
   let info = stat_path(path)
   match info {
     None => return
@@ -169,19 +172,61 @@ pub fn upsert_path(
 }
 
 ///|
+/// 子树前缀的索引友好半开区间 [lo, hi)：
+/// 任何 "path/xxx" 都落在 path + "/" 与 path + "0" 之间（'/' = 0x2F < '0' = 0x30），
+/// 让 fs_nodes.path 的 UNIQUE 索引承担范围扫描，
+/// 避免 `path LIKE ? || '/%'` 在 SQLite 里退化成整表扫描。
+fn prefix_bounds(path : String) -> (String, String) {
+  (path + "/", path + "0")
+}
+
+///|
 /// 删除节点（级联子树）；已在事务内
 pub fn delete_path(db : @sqlite.Database, path : String) -> Unit {
-  let rows = select_rows_under(db, path)
-  for r in rows {
-    fts_delete(db, r)
+  let path = normalize_slash(path)
+  // 倒排仅在 FTS 可用时才需同步；不可用时跳过子树收集，
+  // 省掉一次纯粹为 fts_delete 服务的整子树扫描。
+  if fts_searchable(db) {
+    let rows = select_rows_under(db, path)
+    for r in rows {
+      fts_delete(db, r)
+    }
   }
-  let stmt = db.prepare(
-    "DELETE FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'",
-  )
+  let (lo, hi) = prefix_bounds(path)
+  // 拆成两条语句而非 `path = ? OR (path >= ? AND path < ?)`：
+  // 后者虽然能走 MULTI-INDEX OR（两个子句各自命中 path 的 UNIQUE 索引），
+  // 但仍要额外付出 OR 结果合并（有 ORDER BY 时再叠一层临时 B 树）的开销，
+  // 且条件一旦退回前缀式 `path LIKE ? || '/%'` 就整表扫描（67 万节点库实测
+  // SCAN）；拆开后两条各自是等值 / 范围查找，语义直白、不依赖优化器取舍。
+  del_by_path_key(db, "DELETE FROM fs_nodes WHERE path = ?", path)
+  del_by_range(db, "DELETE FROM fs_nodes WHERE path >= ? AND path < ?", lo, hi)
+}
+
+///|
+/// 单键删除执行器（走 path 索引等值查找）
+fn del_by_path_key(db : @sqlite.Database, sql : String, key : String) -> Unit {
+  let stmt = db.prepare(sql)
   if stmt is Some(st0) {
     let st = st0
-    let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
-    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
+    let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(key)))
+    let _ = st.execute()
+    st.finalize()
+  }
+}
+
+///|
+/// 半开区间删除执行器（走 path 索引范围扫描）
+fn del_by_range(
+  db : @sqlite.Database,
+  sql : String,
+  lo : String,
+  hi : String,
+) -> Unit {
+  let stmt = db.prepare(sql)
+  if stmt is Some(st0) {
+    let st = st0
+    let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(lo)))
+    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(hi)))
     let _ = st.execute()
     st.finalize()
   }
@@ -326,14 +371,17 @@ fn select_under_rows(
   db : @sqlite.Database,
   path : String,
 ) -> Array[(String, Int32)] {
+  let path = normalize_slash(path)
   let out : Array[(String, Int32)] = []
+  let (lo, hi) = prefix_bounds(path)
   let stmt = db.prepare(
-    "SELECT path, depth FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%' ORDER BY depth",
+    "SELECT path, depth FROM fs_nodes WHERE path = ? OR (path >= ? AND path < ?) ORDER BY depth",
   )
   if stmt is Some(st0) {
     let st = st0
     let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
-    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
+    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(lo)))
+    let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(hi)))
     while st.step() {
       let p = bytes_to_str(st.column_text(0))
       let d = match st.column(1) {
@@ -350,14 +398,17 @@ fn select_under_rows(
 ///|
 /// 受影响 rowid（delete 用）
 fn select_rows_under(db : @sqlite.Database, path : String) -> Array[Int64] {
+  let path = normalize_slash(path)
   let out : Array[Int64] = []
+  let (lo, hi) = prefix_bounds(path)
   let stmt = db.prepare(
-    "SELECT rowid FROM fs_nodes WHERE path = ? OR path LIKE ? || '/%'",
+    "SELECT rowid FROM fs_nodes WHERE path = ? OR (path >= ? AND path < ?)",
   )
   if stmt is Some(st0) {
     let st = st0
     let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(path)))
-    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(path)))
+    let _ = st.bind(2, @sqlite.SqlValue::Text(@utf8.encode(lo)))
+    let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(hi)))
     while st.step() {
       match st.column(0) {
         @sqlite.SqlValue::Int64(v) => out.push(v)
