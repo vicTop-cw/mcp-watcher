@@ -23,48 +23,44 @@ fn split_slash(p : String) -> Array[String] {
 }
 
 ///|
-/// 段内通配匹配：'*' 匹配段内任意字符（不含 '/'）
+/// 段内通配匹配：'*' 匹配段内任意长度字符、'?' 匹配段内恰好一个字符
 pub fn segment_match(pat : String, seg : String) -> Bool {
   // 无通配符：必须完全相等（否则 "keep.tmp" 会误命中 "keep.tmpx"）
-  if !pat.contains("*") {
+  if !pat.contains("*") && !pat.contains("?") {
     return pat == seg
   }
-  let starts_with_star = pat.has_prefix("*")
-  let ends_with_star = pat.has_suffix("*")
-  let raw = pat.split("*")
-  let chunks : Array[String] = []
-  for sv in raw {
-    let c = sv.to_owned()
-    if c != "" {
-      chunks.push(c)
+  seg_match(pat, 0, seg, 0)
+}
+
+///|
+/// 段内通配递归匹配（'*' / '?'）
+///
+/// 原实现按 '*' 切块后做「前缀 + 依次 find + 后缀」判断，只有 '*' 一种
+/// 通配符：配置里写 "?.md" / "日志-?.txt" 会退化成字面量比较，规则层与
+/// 索引层（index/exclude.mbt 自带一套支持 '?' 的实现）语义分叉——同一份
+/// exclude 在入库时生效、在规则匹配与原生过滤时失效。
+fn seg_match(p : String, pi : Int32, s : String, si : Int32) -> Bool {
+  if pi >= p.length() {
+    return si >= s.length()
+  }
+  let c = p[pi]
+  if c == '*' {
+    let mut k = si
+    while k <= s.length() {
+      if seg_match(p, pi + 1, s, k) {
+        return true
+      }
+      k = k + 1
     }
-  }
-  if chunks.length() == 0 {
-    return true
-  }
-  let n = chunks.length()
-  let mut rest = seg
-  let mut pi = 0
-  while pi < n {
-    let c = chunks[pi]
-    if pi == 0 && !starts_with_star {
-      if !rest.has_prefix(c) {
-        return false
-      }
-      rest = rest[c.length():].to_owned()
-    } else if pi == n - 1 && !ends_with_star {
-      if !rest.has_suffix(c) {
-        return false
-      }
-    } else {
-      match rest.find(c) {
-        None => return false
-        Some(idx) => rest = rest[idx + c.length():].to_owned()
-      }
+    return false
+  } else if c == '?' {
+    return si < s.length() && seg_match(p, pi + 1, s, si + 1)
+  } else {
+    if si >= s.length() || s[si] != c {
+      return false
     }
-    pi = pi + 1
+    return seg_match(p, pi + 1, s, si + 1)
   }
-  true
 }
 
 ///|
@@ -141,14 +137,27 @@ pub fn parse_int(s : String) -> Int32? {
   } else if a[0] == '+' {
     i = 1
   }
-  let mut val = 0
+  if i >= n {
+    // 只有符号没有数字（"-" / "+"），不是合法整数
+    return None
+  }
+  // 用 Int64 累加并显式做 Int32 边界判定：原实现在 Int32 上直接累加，
+  // 超范围（如 size_gt "3000000000"）会静默回绕成负数，阈值比较随之失效。
+  let mut val = 0L
   while i < n {
     let ch = a[i]
     if ch < '0' || ch > '9' {
       return None
     }
-    val = val * 10 + (ch.to_int() - '0'.to_int())
+    val = val * 10L + (ch.to_int() - '0'.to_int()).to_int64()
+    if val > 2_147_483_648L {
+      return None
+    }
     i = i + 1
   }
-  Some(sign * val)
+  let signed = if sign < 0 { -val } else { val }
+  if signed > 2_147_483_647L {
+    return None
+  }
+  Some(signed.to_int())
 }

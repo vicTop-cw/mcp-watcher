@@ -5,12 +5,18 @@
 // ============================================================================
 
 ///|
+/// 测试侧当前时刻（纳秒）：与 action 包内部 ttl_now_ns() 同口径
+fn ttl_now_ns() -> Int64 {
+  @rx.real_now() * 1_000_000L
+}
+
+///|
 fn mk_record(
   path : String,
   age_sec : Int64,
   ttl : Int32,
 ) -> @action.ProductRecord {
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ttl_now_ns()
   @action.ProductRecord::{
     path,
     created_at_ns: now - age_sec * 1_000_000_000L,
@@ -21,7 +27,7 @@ fn mk_record(
 ///|
 test "expired_records：未到期不命中" {
   @rx.install_real_clock()
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ttl_now_ns()
   let tracker : @action.ProductTracker = {
     records: [mk_record("a.tmp", 10L, 60)],
   }
@@ -31,7 +37,7 @@ test "expired_records：未到期不命中" {
 ///|
 test "expired_records：已到期命中" {
   @rx.install_real_clock()
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ttl_now_ns()
   let tracker : @action.ProductTracker = {
     records: [mk_record("a.tmp", 120L, 60)],
   }
@@ -44,7 +50,7 @@ test "expired_records：已到期命中" {
 test "expired_records：边界 age == ttl 视为到期" {
   @rx.install_real_clock()
   // 构造 created_at_ns 使 age 恰好等于 ttl（用固定 now 采样避免漂移）
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ttl_now_ns()
   let rec : @action.ProductRecord = {
     path: "edge.tmp",
     created_at_ns: now - 60L * 1_000_000_000L,
@@ -57,7 +63,7 @@ test "expired_records：边界 age == ttl 视为到期" {
 ///|
 test "expired_records：ttl<=0 不过期" {
   @rx.install_real_clock()
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ttl_now_ns()
   let tracker : @action.ProductTracker = {
     records: [
       mk_record("forever.tmp", 999999L, 0),
@@ -88,4 +94,19 @@ async test "trash_file 跨目标不 panic：native 做实 / 其他目标诚实�
     Ok(_) => ()
     Err(_) => ()
   }
+}
+
+///|
+test "register：created_at 与 real_now 同口径（纳秒不截断）" {
+  @rx.install_real_clock()
+  let tracker = @action.ProductTracker::new()
+  let t = tracker.register("口径.tmp", 60)
+  assert_eq(t.records.length(), 1)
+  let rec = t.records[0]
+  let now = ttl_now_ns()
+  let age = now - rec.created_at_ns
+  // 同口径下刚注册的 age 应为秒内量级；旧实现把毫秒截断成 Int32 且单位混用，会得到负数或 1e6 倍偏差
+  assert_true(age >= 0L)
+  assert_true(age < 5L * 1_000_000_000L)
+  assert_eq(t.expired_records(now).length(), 0)
 }

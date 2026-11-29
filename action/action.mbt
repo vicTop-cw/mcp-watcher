@@ -48,6 +48,17 @@ const EXEC_ERR_TEXT_OTHER = "执行错误"
 const NS_PER_SECOND : Int64 = 1_000_000_000L
 
 ///|
+/// 当前时刻（纳秒）
+///
+/// @rx.real_now() 返回的是 epoch **毫秒**，此前各处写成
+/// `@rx.real_now().to_int().to_int64()` 既把毫秒截断成 Int32（49.7 天一回绕），
+/// 又与 `ttl_seconds * NS_PER_SECOND` 的纳秒口径相差 1e6 倍，
+/// 导致 TTL 判定实际永不触发。统一经此函数换算到纳秒。
+fn rx_now_ns() -> Int64 {
+  @rx.real_now() * 1_000_000L
+}
+
+///|
 /// internal 动作注册表初始容量（预分配避免扩容抖动；仅性能提示，无语义）
 const INTERNAL_REGISTRY_INIT_CAPACITY = 4
 
@@ -484,7 +495,7 @@ pub fn ProductTracker::register(
   if ttl_seconds > 0 {
     let record = ProductRecord::{
       path,
-      created_at_ns: @rx.real_now().to_int().to_int64(),
+      created_at_ns: rx_now_ns(),
       ttl_seconds,
     }
     tracker.records.push(record)
@@ -606,7 +617,7 @@ pub fn ProductTracker::cleanup_expired(
   events~ : Ref[Array[LifecycleEvent]] = Ref::Ref([]),
 ) -> (Int32, ProductTracker, Array[ProductRecord]) {
   let _ = watch_dir // watch_dir 由调用方用于后续 trash 回收，本函数不直接使用
-  let now_ns = @rx.real_now().to_int().to_int64()
+  let now_ns = rx_now_ns()
   let expired = tracker.expired_records(now_ns)
   let remaining : Array[ProductRecord] = []
   for record in tracker.records {
@@ -729,7 +740,7 @@ pub fn ProductTracker::load(path : String) -> ProductTracker {
           _ => continue
         }
         let created = match m.get("created_at_ns") {
-          Some(@json.Json::Number(n, ..)) => n.to_int().to_int64()
+          Some(@json.Json::Number(n, ..)) => n.to_int64()
           _ => continue
         }
         let ttl = match m.get("ttl_seconds") {
@@ -781,7 +792,7 @@ pub fn LifecycleEvent::new(
   kind : @config.LifecycleEventType,
   path : String,
 ) -> LifecycleEvent {
-  { kind, path, timestamp_ns: @rx.real_now().to_int().to_int64(), message: "", }
+  { kind, path, timestamp_ns: rx_now_ns(), message: "", }
 }
 
 ///|
@@ -791,7 +802,7 @@ pub fn LifecycleEvent::new_with_message(
   path : String,
   message : String,
 ) -> LifecycleEvent {
-  { kind, path, timestamp_ns: @rx.real_now().to_int().to_int64(), message, }
+  { kind, path, timestamp_ns: rx_now_ns(), message, }
 }
 
 ///|
@@ -1136,7 +1147,7 @@ pub fn run_action(
   tracked~ : Ref[ProductTracker] = Ref::Ref({ records: [], }),
 ) -> Result[ActionOutcome, String] {
   // 记录执行开始时间
-  let start_time_ns = @rx.real_now().to_int().to_int64()
+  let start_time_ns = rx_now_ns()
 
   let result = match spec.kind {
     "command" => {
@@ -1201,7 +1212,7 @@ pub fn run_action(
   }
 
   // 记录执行结束时间
-  let end_time_ns = @rx.real_now().to_int().to_int64()
+  let end_time_ns = rx_now_ns()
 
   // 如果日志启用，输出日志
   if logging_config.enabled {
@@ -1226,7 +1237,7 @@ pub fn run_action(
         }
       Err(err) => "error=" + err
     }
-    let duration_ms = (end_time_ns - start_time_ns).to_int() / 1000000
+    let duration_ms = ((end_time_ns - start_time_ns) / 1_000_000L).to_int()
 
     println(
       "[" +

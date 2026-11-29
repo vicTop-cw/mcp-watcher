@@ -16,7 +16,7 @@ fn mk_expired(
   age_sec : Int64,
   ttl : Int32,
 ) -> @action.ProductRecord {
-  let now = @rx.real_now().to_int().to_int64()
+  let now = lc_now_ns()
   @action.ProductRecord::{
     path,
     created_at_ns: now - age_sec * 1_000_000_000L,
@@ -38,6 +38,12 @@ fn write_sync(path : String, content : String) -> Result[Unit, String] {
     Ok(_) => Ok(())
     Err(_) => Err("测试写文件失败: " + path)
   }
+}
+
+///|
+/// 测试侧当前时刻（纳秒）：与 action 包内部 lc_now_ns() 同口径
+fn lc_now_ns() -> Int64 {
+  @rx.real_now() * 1_000_000L
 }
 
 ///|

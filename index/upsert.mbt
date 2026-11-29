@@ -253,10 +253,17 @@ pub fn rename_node(
     let suffix = if oldp == old {
       ""
     } else {
-      oldp[old.length():oldp.length()].to_owned()
+      // 取旧路径在 old 之后的真实剩余段（含 "/"）。原实现写成
+      // oldp[len:len]，切片恒为空 → 子树每一行都被 UPDATE 成父节点的新路径，
+      // 撞 path UNIQUE 约束后 execute 失败（返回值被丢弃），子树整体留在
+      // 旧路径下，索引出现指向已不存在路径的幽灵节点。
+      oldp[old.length():].to_owned()
     }
     let newp = new + suffix
     let new_depth = depth + delta
+    // rowid 必须在 UPDATE 之前取：UPDATE 之后 oldp 已不在表中，
+    // 按旧路径再查恒为 None，倒排里的旧路径词条永远删不掉。
+    let old_rowid = rowid_of(db, oldp)
     let stmt = db.prepare(
       "UPDATE fs_nodes SET path = ?, depth = ? WHERE path = ?",
     )
@@ -268,9 +275,8 @@ pub fn rename_node(
       let _ = st.execute()
       st.finalize()
     }
-    // fts 同步：删除旧词条 + 插入新词条
-    let rowid = rowid_of(db, oldp)
-    if rowid is Some(v) {
+    // fts 同步：删除旧词条 + 插入新词条（rowid 取自 UPDATE 前的快照）
+    if old_rowid is Some(v) {
       fts_delete(db, v)
       fts_upsert(db, v, newp, rel_of(watch_dir, newp))
     }

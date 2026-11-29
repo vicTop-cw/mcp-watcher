@@ -118,7 +118,13 @@ pub fn ensure_fts(db : @sqlite.Database) -> FtsMode {
     let _ = db.exec("DELETE FROM meta WHERE key = 'node_count'")
   }
   let ddl = "CREATE VIRTUAL TABLE fs_fts USING fts5(path, name, rel_path, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 0')"
-  if db.exec(ddl) {
+  let created = db.exec(ddl)
+  // 结构到这里已被本函数改写（旧结构 DROP 后重建 / 新建 / 建表失败后清理），
+  // 上面探测过旧结构时缓存已被置为「不可用(2)」，必须重新清空：
+  // 否则 ensure_fts 会返回 FtsFull，而 fts_searchable 仍返回 false →
+  // fts_upsert / fts_delete 全程跳过，新建的倒排表永远是空的（静默失效）。
+  fts_cap_reset()
+  if created {
     FtsFull
   } else {
     let _ = db.exec("DROP TABLE IF EXISTS fs_fts")

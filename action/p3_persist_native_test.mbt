@@ -8,12 +8,18 @@
 
 ///|
 fn mk_rec(path : String, age_sec : Int64, ttl : Int32) -> @action.ProductRecord {
-  let now = @rx.real_now().to_int().to_int64()
+  let now = ps_now_ns()
   @action.ProductRecord::{
     path,
     created_at_ns: now - age_sec * 1_000_000_000L,
     ttl_seconds: ttl,
   }
+}
+
+///|
+/// 测试侧当前时刻（纳秒）：与 action 包内部 ps_now_ns() 同口径
+fn ps_now_ns() -> Int64 {
+  @rx.real_now() * 1_000_000L
 }
 
 ///|

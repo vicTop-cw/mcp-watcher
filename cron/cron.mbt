@@ -183,6 +183,19 @@ fn parse_field(
       if lo > hi {
         return Err("范围下界大于上界: " + tok)
       }
+      // 范围端点同样要落在 [min, max]：否则 "0-99" 这类越界写法会被接受，
+      // 集合里塞进永不成立的分钟值，next_after 会一直空转到迭代上限
+      //（约 4 年 × 逐分钟）才放弃。
+      if lo < min || hi > max {
+        return Err(
+          "越界: " +
+          tok +
+          " 应在 " +
+          min.to_string() +
+          "~" +
+          max.to_string(),
+        )
+      }
       let mut v = lo
       while v <= hi {
         out.push(v)

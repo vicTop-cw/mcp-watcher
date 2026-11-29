@@ -40,3 +40,25 @@ test "parse_int：正负与非法" {
   assert_eq(@util.parse_int("-7"), Some(-7))
   assert_eq(@util.parse_int("x"), None)
 }
+
+///|
+test "glob_match：? 匹配段内单个字符" {
+  assert_true(@util.glob_match("?.md", "a.md"))
+  assert_false(@util.glob_match("?.md", "ab.md"))
+  assert_false(@util.glob_match("?.md", ".md"))
+  assert_true(@util.glob_match("log-?.txt", "log-1.txt"))
+  assert_false(@util.glob_match("log-?.txt", "log-12.txt"))
+  // 与 index 层 exclude 语义对齐（同一份 pattern 两层结论一致）
+  assert_true(@util.glob_match("src/*/a?.rs", "src/x/ab.rs"))
+}
+
+///|
+test "parse_int：Int32 边界外必须返回 None（不得静默回绕）" {
+  assert_eq(@util.parse_int("2147483647"), Some(2147483647))
+  assert_eq(@util.parse_int("2147483648"), None)
+  assert_eq(@util.parse_int("3000000000"), None)
+  assert_eq(@util.parse_int("-2147483648"), Some(-2147483647 - 1))
+  assert_eq(@util.parse_int("-2147483649"), None)
+  assert_eq(@util.parse_int("-"), None)
+  assert_eq(@util.parse_int("+"), None)
+}

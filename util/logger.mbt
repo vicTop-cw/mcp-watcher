@@ -172,7 +172,7 @@ pub fn Logger::log_trigger(
   event_type : String,
   actions_count : Int32,
 ) -> RuleTriggerLog {
-  let now_ns = @rx.real_now().to_int().to_int64()
+  let now_ns = @rx.real_now() * 1_000_000L
   let log = RuleTriggerLog::new(
     rule_id, event_path, event_type, now_ns, actions_count,
   )
@@ -204,7 +204,7 @@ pub fn Logger::log_trigger(
 ///
 /// 返回：更新后的日志记录
 pub fn log_execution_start(log : RuleTriggerLog) -> RuleTriggerLog {
-  let now_ns = @rx.real_now().to_int().to_int64()
+  let now_ns = @rx.real_now() * 1_000_000L
   log.set_start_time(now_ns)
 }
 
@@ -222,7 +222,7 @@ pub fn log_execution_end(
   status : String,
   result_summary : String,
 ) -> RuleTriggerLog {
-  let now_ns = @rx.real_now().to_int().to_int64()
+  let now_ns = @rx.real_now() * 1_000_000L
   log.set_end_time(now_ns, status, result_summary)
 }
 
@@ -247,11 +247,11 @@ pub fn log_to_json(log : RuleTriggerLog) -> String {
   escape_json_string(log.event_type) +
   "\",\"trigger_time_ns\":" +
   log.trigger_time_ns.to_string() +
-  "\",\"start_time_ns\":" +
+  ",\"start_time_ns\":" +
   start_time +
-  "\",\"end_time_ns\":" +
+  ",\"end_time_ns\":" +
   end_time +
-  "\",\"status\":\"" +
+  ",\"status\":\"" +
   log.status +
   "\",\"result_summary\":\"" +
   escape_json_string(log.result_summary) +

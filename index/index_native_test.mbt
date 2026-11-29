@@ -335,3 +335,70 @@ async test "delete: 500-node subtree cascade clears exactly once" {
     }
   }
 }
+
+///|
+// 回归：目录改名必须整体迁移子树
+// 原实现把子树后缀写成 oldp[len:len]（恒为空串），每一行都被 UPDATE 成
+// 父节点的新路径，撞 path UNIQUE 约束后 execute 失败（返回值被丢弃），
+// 子树整体留在旧路径下 → 索引出现幽灵节点。
+async test "rename_node: 目录改名迁移整棵子树并同步倒排" {
+  let base = setup_base("index-test-rename")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.mkdir(base + "/a/deep", recursive=true, allow_exist=true)
+  @fs.write_file(base + "/a/deep/leaf.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      assert_true(@index.node_count(h.db) == 3L)
+      let old = base + "/a"
+      let new = base + "/b"
+      let _ = @fs.rename(old, new)
+      @index.rename_node(h.db, base, old, new)
+      // 改名不改变节点数（只迁移路径）
+      assert_true(@index.node_count(h.db) == 3L)
+      let all = @index.search(h.db, mk_opts("", "", "", 0L, 0L, 0))
+      let mut has_new = false
+      let mut has_old = false
+      for r in all {
+        if r.rel_path == "b/deep/leaf.md" {
+          has_new = true
+        }
+        if r.rel_path == "a" || r.rel_path == "a/deep/leaf.md" {
+          has_old = true
+        }
+      }
+      assert_true(has_new)
+      assert_false(has_old)
+      // 倒排同步：按新文件名的词条能命中，且指向新路径
+      let moved = @index.search(h.db, mk_opts("leaf", "file", "md", 0L, 0L, 10))
+      assert_true(moved.length() == 1)
+      assert_true(moved[0].rel_path == "b/deep/leaf.md")
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// 回归：ensure_fts 返回的能力必须与 fts_searchable 的探测结论一致
+// 原实现在探测出「不可用(2)」后重建表却不重置缓存 → ensure_fts 返回
+// FtsFull，而 fts_searchable 恒为 false，倒排写入全程被静默跳过。
+// 注：本机 native 运行库未编译 FTS5（no such module: fts5），因此这里断言
+// 「能力返回 == 探测结论」这一契约，在支持 FTS5 的运行时同样能捕获该缺陷。
+async test "ensure_fts: 能力返回与探测结论一致" {
+  let db = @sqlite.Database::open(":memory:").unwrap()
+  defer db.close()
+  @index.init_schema(db)
+  // 构造旧结构，并让探测缓存落到「不可用」
+  let _ = db.exec("DROP TABLE fs_fts")
+  let _ = db.exec(
+    "CREATE VIRTUAL TABLE fs_fts USING fts5(path, name, rel_path)",
+  )
+  @index.fts_cap_reset()
+  assert_false(@index.fts_searchable(db))
+  let mode = @index.ensure_fts(db)
+  let searchable = @index.fts_searchable(db)
+  match mode {
+    @index.FtsFull => assert_true(searchable)
+    @index.FtsDisabled => assert_false(searchable)
+  }
+}

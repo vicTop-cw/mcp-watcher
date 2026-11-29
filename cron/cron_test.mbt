@@ -94,3 +94,17 @@ test "cron 星期计算：2026-11-12 是周四" {
   let t = @cron.Timestamp::from_ymd(2026, 11, 12, 0, 0)
   assert_eq(t.weekday, 4)
 }
+
+///|
+test "cron 解析：范围端点越界必须报错" {
+  for bad in ["0-99 * * * *", "70-80 * * * *", "0 0-25 * * *", "* * 0-32 * *"] {
+    match @cron.CronExpr::parse(bad) {
+      Ok(_) => assert_true(false)
+      Err(_) => assert_true(true)
+    }
+  }
+  // 合法边界不受影响
+  let e = parse_ok("0-59 0-23 * * *")
+  assert_eq(e.minute.length(), 60)
+  assert_eq(e.hour.length(), 24)
+}
