@@ -63,8 +63,9 @@ extern "c" fn mw_watch_start(
 #borrow(out)
 extern "c" fn mw_watch_poll(out : Bytes, cap : Int32) -> Int32 = "mw_watch_poll"
 
-///|
-extern "c" fn mw_watch_wait(timeout_ms : Int32) -> Int32 = "mw_watch_wait"
+// P3-FIX：mw_watch_wait（C FFI 内核等待）已从空闲等待中移除——协作式 async
+// 单线程下 FFI 阻塞冻结整个运行时线程，饿死兄弟任务（TTL 到期清扫 / 时钟
+// 驱动）。C 侧实现保留，MoonBit 侧不再绑定。
 
 ///|
 extern "c" fn mw_watch_stop() = "mw_watch_stop"
@@ -153,12 +154,18 @@ pub async fn watch_loop_native(
   let mut idle_rounds = 0
   let stopped = Ref::Ref(false)
   while !stopped.val {
-    // A 组④（阻塞唤醒版）：空闲窗口阻塞在内核事件上，有事件立刻返回（低延迟），
-    // 无事件则睡满一个节拍后超时返回（CPU 归零），不再有固定频率空转轮询。
+    // A 组④（P3-FIX 修订）：空闲等待用 @async.sleep（协作式让出）而非
+    // mw_watch_wait（C FFI 内核等待）。MoonBit 协作式 async 单线程下，
+    // FFI 阻塞冻结整个运行时线程——watch 任务循环体无任何 await 让位点，
+    // 兄弟任务（TTL 到期清扫 / 时钟驱动 / 热重载定时器）被永久饿死
+    // （e2e 实测：R1→R2 登记贯通，但 45s 内清扫任务一轮未跑）。
+    // @async.sleep 让出调度后空闲节奏不变（50ms 活跃 / 200ms 退避），
+    // 空闲期唤醒次数与 CPU 占用仍为一个数量级（poll 为 μs 级，CPU 洪流
+    // 的真实来源是 rx 订阅 LAST_WRITE 的写自激，与本循环节奏无关）。
     tick = mw_now_ms()
     let mut n = mw_watch_poll(buf, POLL_BUF_CAP)
     if n == 0 {
-      let _ = mw_watch_wait(sleep_ms.to_int())
+      @async.sleep(sleep_ms.to_int())
       tick = mw_now_ms()
       n = mw_watch_poll(buf, POLL_BUF_CAP)
     }
@@ -182,12 +189,19 @@ pub async fn watch_loop_native(
           // ① 源头过滤：不在监控根内 / 内置排除段 / exclude glob → 直接丢弃
           if path_under_any(p, roots) && !filter.rejects(p) {
             let fe = FsEvent::new(kind_to_event_type(kind), p, false, 0, 0)
-            match pending.get(p) {
+            // P3-FIX：去抖 key = path + 事件类型。同 path 的 create→modify
+            // 连发（如 python write_text 先建文件再写内容，同一 poll batch
+            // 到达）若按 path 单键合并，create 会被 modify 尾沿覆盖——规则
+            // 引擎按事件类型订阅（events=["create"]）时 create 事件整类丢失。
+            // 按 (path, type) 独立合并：同类型多次事件仍尾沿去抖，不同类型
+            // 各自投递，事件语义与规则订阅解耦。
+            let key = p + "\u{1f}" + event_name(fe)
+            match pending.get(key) {
               Some(it) => {
                 it.ev = fe
                 it.at = tick
               }
-              None => pending.set(p, { ev: fe, at: tick, })
+              None => pending.set(key, { ev: fe, at: tick, })
             }
           }
         }

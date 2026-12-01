@@ -48,14 +48,26 @@ const EXEC_ERR_TEXT_OTHER = "执行错误"
 const NS_PER_SECOND : Int64 = 1_000_000_000L
 
 ///|
-/// 当前时刻（纳秒）
+/// 毫秒 → 纳秒换算（@rx.real_now() 的唯一合法换算入口）
+const NS_PER_MILLISECOND : Int64 = 1_000_000L
+
+///|
+/// 当前时刻（纳秒）—— TTL / 生命周期事件的**唯一时间口径**
 ///
-/// @rx.real_now() 返回的是 epoch **毫秒**，此前各处写成
-/// `@rx.real_now().to_int().to_int64()` 既把毫秒截断成 Int32（49.7 天一回绕），
-/// 又与 `ttl_seconds * NS_PER_SECOND` 的纳秒口径相差 1e6 倍，
-/// 导致 TTL 判定实际永不触发。统一经此函数换算到纳秒。
-fn rx_now_ns() -> Int64 {
-  @rx.real_now() * 1_000_000L
+/// @rx.real_now() 返回的是**毫秒**（真实时钟注入后为单调毫秒墙钟）。
+/// 报名版本曾写成 `@rx.real_now().to_int().to_int64()`：既把毫秒截断成
+/// Int32（49.7 天回绕），又与 `ttl_seconds * NS_PER_SECOND` 的纳秒口径
+/// 相差 1e6 倍，导致 TTL 判定实际永不触发。
+///
+/// 制度化约束（复审要点）：
+///   1. 产品侧所有"当前时刻"必须经本函数，禁止直接消费 real_now()；
+///   2. 测试侧用 `install_real_clock_with(Clock::new())` + `advance` 驱动
+///      same clock source，或用 `register_at` 注入显式时刻，禁止伪造
+///      `ProductRecord` 字段来"制造到期"；
+///   3. 持久化字段 `created_at_ns` / `timestamp_ns` 一律纳秒，load 一律
+///      `to_int64()`，禁止 `to_int()` 中转。
+pub fn now_ns() -> Int64 {
+  @rx.real_now() * NS_PER_MILLISECOND
 }
 
 ///|
@@ -445,8 +457,9 @@ pub fn payload_json(argv : Array[String]) -> String {
 ///|
 /// 产物追踪项（用于 TTL 清理）
 ///
-/// 注意：当前实现为内存追踪，重启后丢失。
-/// 持久化追踪需要 @mon 包提供文件读写 API。
+/// 持久化：JSONL（save/load），`created_at_ns` 以十进制字符串无损存取
+/// （epoch ns ≈ 1.7e18 超出 Double 2^53 精度，经 Number 会丢低位）。
+/// 重启后追踪表恢复，墙钟推进自然计入年龄，无需存"剩余 TTL"。
 #derive(Eq, Debug)
 pub(all) struct ProductRecord {
   /// 产物路径
@@ -469,8 +482,8 @@ pub extend ProductRecord with @moonbitlang/core/debug.Debug::{to_repr}
 /// 语义：记录每个产物的创建时间，TTL 到期后触发清理。
 /// 清理动作由 scheduler 在每次事件循环时检查。
 pub(all) struct ProductTracker {
-  /// 产物记录表
-  records : Array[ProductRecord]
+  /// 产物记录表（可变：sweep 原地移除已回收记录，避免快照整体覆盖丢更新）
+  mut records : Array[ProductRecord]
 }
 
 ///|
@@ -492,12 +505,21 @@ pub fn ProductTracker::register(
   path : String,
   ttl_seconds : Int32,
 ) -> ProductTracker {
+  tracker.register_at(path, ttl_seconds, now_ns())
+}
+
+///|
+/// 显式时刻登记（测试 / 回放用）：与 `register` 共用完全相同的纳秒口径，
+/// 只是把"当前时刻"作为参数注入。测试据此用同一可控时钟推进时间，
+/// 无需伪造 `ProductRecord.created_at_ns`。
+pub fn ProductTracker::register_at(
+  tracker : ProductTracker,
+  path : String,
+  ttl_seconds : Int32,
+  now_ns : Int64,
+) -> ProductTracker {
   if ttl_seconds > 0 {
-    let record = ProductRecord::{
-      path,
-      created_at_ns: rx_now_ns(),
-      ttl_seconds,
-    }
+    let record = ProductRecord::{ path, created_at_ns: now_ns, ttl_seconds, }
     tracker.records.push(record)
   }
   tracker
@@ -578,7 +600,8 @@ fn publish_lifecycle(
   } else {
     LifecycleEvent::new_with_message(kind, path, message)
   }
-  // at~ 缺省取真实墙钟（daemon 侧 install_real_clock；测试侧为虚拟时钟）
+  // at~ 缺省取真实墙钟（daemon 侧 install_real_clock；测试侧经
+  // install_real_clock_with 注入可控 Clock，两态共用同一 now_ns() 口径）
   match bus {
     Some(b) => b.publish(ev.event_name(), ev)
     None => ()
@@ -594,18 +617,20 @@ fn publish_lifecycle(
 }
 
 ///|
-/// 检查并清理过期产物（P3：TTL 到期 → 生命周期事件 → trash 物理回收）
+/// 检查并清理过期产物（P3：TTL 到期 → 生命周期事件）
 ///
 /// 行为（按序）：
-///   1. 计算到期产物（`now - created >= ttl*1e9`，边界 age==ttl 视为到期）；
+///   1. 以 `now_ns()` 计算到期产物（`now - created >= ttl*1e9`，边界 age==ttl 视为到期）；
 ///   2. 对每个到期产物发 `product.expired`（先事件后回收，保证可观测）；
-///   3. 调 `trash_file` 移入 `<watch_dir>/.mcp-watcher-trash/<时间戳>/<name>`：
-///      成功 → 追加 `product.destroyed` 事件（含回收桶路径）；
-///      失败 → 记录回收错误、**保留原文件**，不谎报销毁；
-///   4. 从追踪表移除到期记录，返回剩余 tracker。
+///   3. **按记录逐条判定**产出剩余表——不用 path 相等匹配过滤
+///      （同一路径先到期旧记录 + 后登记新记录并存时，旧到期不得牵连新记录）；
+///   4. 返回 (到期数量, 剩余 tracker, 本次到期记录)。
+///
+/// 注意：本函数不做物理回收。生产清扫请用
+/// `sweep_expired_to_trash_ref`（Ref 原地回收，失败留账、并发登记不丢）。
 ///
 /// 参数：
-///   watch_dir - 回收站根（`<watch_dir>/.mcp-watcher-trash`）
+///   watch_dir - 回收站根（`<watch_dir>/.mcp-watcher-trash`；本函数不直接使用）
 ///   bus       - 生命周期事件总线（None = 只落本地累加器 + 日志）
 ///   events    - 本地生命周期事件累加器（测试断言 / 无总线时诊断）
 ///
@@ -617,12 +642,10 @@ pub fn ProductTracker::cleanup_expired(
   events~ : Ref[Array[LifecycleEvent]] = Ref::Ref([]),
 ) -> (Int32, ProductTracker, Array[ProductRecord]) {
   let _ = watch_dir // watch_dir 由调用方用于后续 trash 回收，本函数不直接使用
-  let now_ns = rx_now_ns()
-  let expired = tracker.expired_records(now_ns)
+  let expired = tracker.expired_records(now_ns())
   let remaining : Array[ProductRecord] = []
   for record in tracker.records {
-    let is_expired = expired.any(fn(r : ProductRecord) { r.path == record.path })
-    if !is_expired {
+    if !expired.contains(record) {
       remaining.push(record)
     }
   }
@@ -639,15 +662,94 @@ pub fn ProductTracker::cleanup_expired(
 }
 
 ///|
-/// TTL 到期清扫：逻辑过期事件 → trash 物理回收 → product.destroyed 事件
+/// TTL 到期清扫（生产入口）：**原地**回收，返回「不再需要追踪的产物数」
 ///
-/// 这是 P3「TTL 到期清理进 trash（可恢复）」的完整闭环（异步，因 trash 走
-/// `@fs`）。流程见 `cleanup_expired`；本函数额外：
-///   - 对每个到期产物调 `trash_file(path, watch_dir)`；
-///   - 回收成功 → 发 `product.destroyed`（消息带时间戳桶路径）；
-///   - 回收失败 → **保留原文件**，只记可诊断错误日志（不谎报销毁、不吞错）。
+/// 这是 P3「TTL 到期清理进 trash（可恢复）」的完整闭环。ProductTracker 是
+/// 引用语义的 struct：本方法只在**当前**追踪表上逐条移除已回收记录，
+/// **不整体替换 records**（快照包装 `sweep_expired_to_trash` 的丢更新缺陷
+/// 根因正是整体覆盖）：
+///   - 只把**回收成功**（或源已不在）的记录按值相等从当前 records 移除；
+///   - trash await 期间经 run_action 新登记的产物不受影响（并发不丢更新）；
+///   - 回收失败（Io 等）记录**保留在表内**，下一轮 sweep 重试（失败不丢账）；
+///   - 源文件已不存在（`TrashError::NotFound`，崩溃窗口：上次回收成功但
+///     持久化前宕机）视为"已回收"幂等处理，同样移除记录。
 ///
-/// 返回：(到期数量, 剩余追踪器)；其中到期记录已由 `expired_records` 语义确定。
+/// 返回：本次不再需要追踪的产物数（成功移入回收站 + already-gone 幂等）。
+/// 失败数经 `[lifecycle] product.trash_failed` 日志可观测，不计入返回值——
+/// 上层不得把该数谎报为"已移入回收站"。
+#warnings("-unused_async")
+pub async fn ProductTracker::sweep_expired_to_trash_inplace(
+  self : ProductTracker,
+  watch_dir : String,
+  bus~ : LifecycleBus? = None,
+  events~ : Ref[Array[LifecycleEvent]] = Ref::Ref([]),
+) -> Int32 {
+  let expired = self.expired_records(now_ns())
+  for record in expired {
+    publish_lifecycle(
+      bus,
+      events,
+      @config.LifecycleEventType::Expired,
+      record.path,
+      "ttl=" + record.ttl_seconds.to_string() + "s",
+    )
+  }
+  let resolved = Ref::Ref(0)
+  for record in expired {
+    match trash_file_typed(record.path, watch_dir) {
+      Ok(bucket_rel) => {
+        drop_record(self, record)
+        publish_lifecycle(
+          bus,
+          events,
+          @config.LifecycleEventType::Destroyed,
+          record.path,
+          "moved to " + bucket_rel,
+        )
+        resolved.val = resolved.val + 1
+      }
+      Err(TrashError::NotFound) => {
+        // 崩溃窗口幂等：源已不在（多半已在回收桶），按已回收收口
+        drop_record(self, record)
+        publish_lifecycle(
+          bus,
+          events,
+          @config.LifecycleEventType::Destroyed,
+          record.path,
+          "already-gone",
+        )
+        resolved.val = resolved.val + 1
+      }
+      Err(TrashError::Failed(m)) =>
+        // 真实失败：保留原文件 + 保留追踪记录（下一轮重试），不谎报销毁
+        println(
+          "[lifecycle] product.trash_failed path=" + record.path + " err=" + m,
+        )
+    }
+  }
+  resolved.val
+}
+
+///|
+/// 从追踪表移除一条与 record 值相等的记录（原地 remove，不重建数组；
+/// 同值重复记录由后续轮次的 already-gone 幂等收口）
+fn drop_record(tracker : ProductTracker, record : ProductRecord) -> Unit {
+  let mut i = 0
+  while i < tracker.records.length() {
+    if tracker.records[i] == record {
+      let _ = tracker.records.remove(i)
+      return
+    }
+    i = i + 1
+  }
+}
+
+///|
+/// TTL 到期清扫（快照包装，兼容既有调用与测试）：
+/// 委托 `sweep_expired_to_trash_inplace` 后返回同一追踪器。
+///
+/// 返回：(不再需要追踪的产物数, 清扫后的追踪器)。
+/// ⚠️ daemon 生产路径请用 `sweep_expired_to_trash_inplace` 直改当前表。
 #warnings("-unused_async")
 pub async fn ProductTracker::sweep_expired_to_trash(
   tracker : ProductTracker,
@@ -655,35 +757,8 @@ pub async fn ProductTracker::sweep_expired_to_trash(
   bus~ : @rx.EventBus[LifecycleEvent]? = None,
   events~ : Ref[Array[LifecycleEvent]] = Ref::Ref([]),
 ) -> (Int32, ProductTracker) {
-  let (count, remaining, expired) = tracker.cleanup_expired(
-    watch_dir,
-    bus~,
-    events~,
-  )
-  for record in expired {
-    match trash_file(record.path, watch_dir) {
-      Ok(_) => {
-        let bucket = TRASH_DIR_NAME + "/" + Int64::to_string(@rx.real_now())
-        publish_lifecycle(
-          bus,
-          events,
-          @config.LifecycleEventType::Destroyed,
-          record.path,
-          "moved to " + bucket,
-        )
-      }
-      Err(e) => {
-        let _ = e
-        println(
-          "[lifecycle] product.trash_failed path=" +
-          record.path +
-          " err=" +
-          e.to_string(),
-        )
-      }
-    }
-  }
-  (count, remaining)
+  let count = tracker.sweep_expired_to_trash_inplace(watch_dir, bus~, events~)
+  (count, tracker)
 }
 
 ///|
@@ -697,30 +772,50 @@ fn fs_error_text_local(e : @mon.FsError) -> String {
 }
 
 ///|
-/// 持久化追踪表到 JSONL（P3 方案 B：重启后不丢失 TTL 状态）
+/// 序列化追踪表为 JSONL 文本（save 的内容生成器，供"内容变化才落盘"使用）
 ///
-/// 每行格式：{"path":"...","created_at_ns":N,"ttl_seconds":N}
-pub fn ProductTracker::save(
-  tracker : ProductTracker,
-  path : String,
-) -> Result[Unit, String] {
+/// 每行格式：{"path":"...","created_at_ns":"<十进制字符串>","ttl_seconds":N}
+/// `created_at_ns` 以**十进制字符串**无损序列化（ADR-DRAFT-01）：epoch ns
+/// ≈ 1.7e18 超出 Double 2^53 精度（ULP≈256ns），经 Json::number 必丢低位。
+pub fn ProductTracker::to_jsonl(tracker : ProductTracker) -> String {
   let mut text = ""
   for r in tracker.records {
     let obj = @json.Json::object({
       "path": @json.Json::string(r.path),
-      "created_at_ns": @json.Json::number(Int64::to_double(r.created_at_ns)),
+      "created_at_ns": @json.Json::string(Int64::to_string(r.created_at_ns)),
       "ttl_seconds": @json.Json::number(r.ttl_seconds.to_double()),
     })
     text = text + @json.Json::stringify(obj) + "\n"
   }
-  match @mon.fs_write_atomic(path, text) {
+  text
+}
+
+///|
+/// 持久化追踪表到 JSONL（P3 方案 B：重启后不丢失 TTL 状态）
+pub fn ProductTracker::save(
+  tracker : ProductTracker,
+  path : String,
+) -> Result[Unit, String] {
+  match @mon.fs_write_atomic(path, ProductTracker::to_jsonl(tracker)) {
     Ok(_) => Ok(())
     Err(e) => Err("持久化产物追踪表失败: " + fs_error_text_local(e))
   }
 }
 
 ///|
+/// 解析十进制字符串形式的纳秒时刻（ADR-DRAFT-01 新格式；非法串返回 None）
+fn parse_ns_string(s : String) -> Int64? {
+  Some(@string.parse_int64(s)) catch {
+    _ => None
+  }
+}
+
+///|
 /// 从 JSONL 恢复追踪表（损坏行跳过，不崩溃）
+///
+/// `created_at_ns` 双格式兼容（ADR-DRAFT-01）：新格式为十进制字符串
+/// （无损位级往返）；旧格式为 Number（经 Double 有 ≈256ns 精度损失，
+/// 仅旧数据可读，秒级 TTL 语义不受影响）。
 pub fn ProductTracker::load(path : String) -> ProductTracker {
   let records : Array[ProductRecord] = []
   let text = match @mon.fs_read_text(path) {
@@ -739,7 +834,12 @@ pub fn ProductTracker::load(path : String) -> ProductTracker {
           Some(@json.Json::String(s)) => s
           _ => continue
         }
-        let created = match m.get("created_at_ns") {
+        let created : Int64 = match m.get("created_at_ns") {
+          Some(@json.Json::String(s)) =>
+            match parse_ns_string(s) {
+              Some(v) => v
+              None => continue
+            }
           Some(@json.Json::Number(n, ..)) => n.to_int64()
           _ => continue
         }
@@ -792,7 +892,7 @@ pub fn LifecycleEvent::new(
   kind : @config.LifecycleEventType,
   path : String,
 ) -> LifecycleEvent {
-  { kind, path, timestamp_ns: rx_now_ns(), message: "", }
+  { kind, path, timestamp_ns: now_ns(), message: "", }
 }
 
 ///|
@@ -802,7 +902,7 @@ pub fn LifecycleEvent::new_with_message(
   path : String,
   message : String,
 ) -> LifecycleEvent {
-  { kind, path, timestamp_ns: rx_now_ns(), message, }
+  { kind, path, timestamp_ns: now_ns(), message, }
 }
 
 ///|
@@ -1147,7 +1247,7 @@ pub fn run_action(
   tracked~ : Ref[ProductTracker] = Ref::Ref({ records: [], }),
 ) -> Result[ActionOutcome, String] {
   // 记录执行开始时间
-  let start_time_ns = rx_now_ns()
+  let start_time_ns = now_ns()
 
   let result = match spec.kind {
     "command" => {
@@ -1189,15 +1289,18 @@ pub fn run_action(
   }
 
   // P3：产物生命周期登记——command 动作真实成功（含验收通过）时，
-  //   1) 发 `product.created`（进入 EventBus，供下游订阅）；
-  //   2) 按 spec.ttl / spec.cleanup 登记 TTL 追踪（ttl<=0 或 cleanup=none
-  //      不登记，与 expired_records 口径一致）。
+  //   1) 按 spec.ttl / spec.cleanup 登记 TTL 追踪（ttl<=0 或 cleanup=none
+  //      不登记，与 expired_records 口径一致）；
+  //   2) 发 `product.created`（进入 EventBus，供下游订阅）。
+  // 顺序：先登记后发事件——daemon 侧订阅 product.created 做"登记即落盘"，
+  // 若先发事件，订阅者读到的是登记前的追踪表（会漏写本次记录）。
   // 仅对 command 生效：该 kind 有可观测的 exit/acceptance 语义；
   // mcp/webhook/internal 无稳定"产物成功"判据，登记会制造假到期。
   if spec.kind == "command" {
     match result {
       Ok(o) =>
         if o.accepted {
+          tracked.val = tracked.val.register_spec(ev.path, spec)
           publish_lifecycle(
             bus,
             events,
@@ -1205,14 +1308,13 @@ pub fn run_action(
             ev.path,
             "",
           )
-          tracked.val = tracked.val.register_spec(ev.path, spec)
         }
       Err(_) => ()
     }
   }
 
   // 记录执行结束时间
-  let end_time_ns = rx_now_ns()
+  let end_time_ns = now_ns()
 
   // 如果日志启用，输出日志
   if logging_config.enabled {

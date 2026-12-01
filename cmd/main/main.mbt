@@ -284,6 +284,19 @@ fn exit_process(code : Int32) -> Unit {
 }
 
 ///|
+/// stdout 无缓冲（native：C setvbuf；P3-FIX——daemon 孤儿进程 stdout 重定向
+/// 到 .mcp-watch.log 后走 stdio 全缓冲，长驻不退出导致日志不可见，生命周期
+/// 事件无法作为 e2e 断言证据源。必须在任何输出前调用）
+#cfg(target="native")
+extern "C" fn mw_stdout_unbuffered() = "mw_stdout_unbuffered"
+
+///|
+#cfg(not(target="native"))
+fn mw_stdout_unbuffered() -> Unit {
+  ()
+}
+
+///|
 /// 守护进程 pidfile 路径（相对于 watch_dir）
 pub fn pidfile_path(watch_dir : String) -> String {
   if watch_dir == "" {
@@ -363,6 +376,24 @@ pub fn tracker_file_path(watch_dir : String) -> String {
 }
 
 ///|
+/// 追踪表内容变化时才落盘（空表/无变化不写，避免 10s 周期写盘在
+/// index 场景自激出 modify 事件）
+fn persist_tracker_if_changed(
+  tracker_ref : Ref[@action.ProductTracker],
+  last_text : Ref[String],
+  tracker_path : String,
+) -> Unit {
+  let text = tracker_ref.val.to_jsonl()
+  if text != last_text.val {
+    last_text.val = text
+    match tracker_ref.val.save(tracker_path) {
+      Ok(_) => ()
+      Err(e) => println("  [lifecycle] 追踪表持久化失败：" + e)
+    }
+  }
+}
+
+///|
 /// 守护进程主体（async）
 ///
 /// test-mode 下把结果写 JSONL；非 test-mode 走标准输出。
@@ -413,7 +444,16 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   let tracker_ref : Ref[@action.ProductTracker] = Ref::Ref(
     @action.ProductTracker::load(tracker_path),
   )
+  // 追踪表上次落盘内容（内容变化才写盘，避免空转周期性自激 modify 事件）
+  let last_tracker_text : Ref[String] = Ref::Ref("")
   let lifecycle_events : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([])
+  // 登记→即时落盘：run_action 先 register 后发 product.created（顺序契约），
+  // 订阅回调据此在登记后立刻持久化——10s sweep 周期内宕机也不丢登记。
+  let _ = lifecycle_bus.subscribe("product.created", fn(
+    _ev : @rx.TriggerEvent[@action.LifecycleEvent],
+  ) {
+    persist_tracker_if_changed(tracker_ref, last_tracker_text, tracker_path)
+  })
   let n = @scheduler.attach_rules(
     cfg.rules,
     bus,
@@ -566,10 +606,15 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     // EP-01d：真实时钟驱动——rx 时间算子（debounce_real / timer）在真实
     // 时钟安装**并被驱动**后才按真实时间运行；缺驱动则 watch 防抖永不
     // 触发（潜在缺陷顺带修复）
-    // [CPU-PROBE] 暂时停用时钟驱动，验证 async 定时器等待是否为空转来源
-    // let _ = group.spawn(async fn() {
-    //   @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS)
-    // })
+    // EP-02a：真实时钟驱动——install_real_clock 只注入墙钟，不推进；
+    // 缺驱动则 debounce_real / @rx.timer（rules_file 热重载）/ @rx.interval
+    // 等 default_clock 时间算子永不触发（此前 [CPU-PROBE] 注释停用，
+    // 2026-12-01 ADR 结论：daemon 的热重载与 interval 触发源依赖本驱动，
+    // 恢复启用；TTL 清扫走 @async.sleep + now_ns()，与本驱动无关）。
+    // 空转度量见 reports/2026-12-01-mvp-remediation/02-gate-readings.md。
+    let _ = group.spawn(async fn() {
+      @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS)
+    })
     // ⚠️ 方案 B（vector-index-design §2）：规则文件目录 + watch_dir 合并为
     // **单个监控任务**。rx 的 watch 订阅是同步阻塞轮询（Sleep() 永不
     // yield），MoonBit 协作式 async 下多 watch 任务会互相饿死（双 watch
@@ -602,29 +647,26 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
       )
     })
     // P3：TTL 到期清扫任务——按真实时间周期扫追踪表，把到期产物移入
-    // `<watch_dir>/.mcp-watcher-trash/<时间戳>/`（可恢复），并即时持久化
-    // 剩余追踪表（重启不丢）。与真实时钟驱动任务并行，互不影响。
+    // `<watch_dir>/.mcp-watcher-trash/<纳秒桶>/`（可恢复）。Ref 原地清扫：
+    // 失败留账下轮重试、源已不在按 already-gone 幂等收口、count 为
+    // 「不再需要追踪数」（不得谎报为"已移入回收站"，失败走 trash_failed 日志）。
+    // 持久化仅在内容变化时写盘。
     let _ = group.spawn(async fn() -> Unit {
       for ;; {
         @async.sleep(TTL_SWEEP_INTERVAL_MS.to_int())
-        let (count, remaining) = tracker_ref.val.sweep_expired_to_trash(
+        let count = tracker_ref.val.sweep_expired_to_trash_inplace(
           cfg.watch_dir,
           bus=Some(lifecycle_bus),
           events=lifecycle_events,
         )
         if count > 0 {
           println(
-            "  [lifecycle] TTL 到期回收：" +
+            "  [lifecycle] TTL 清扫：" +
             count.to_string() +
-            " 个产物已移入回收站",
+            " 个产物已回收",
           )
         }
-        tracker_ref.val = remaining
-        let saved = tracker_ref.val.save(tracker_path)
-        match saved {
-          Ok(_) => ()
-          Err(e) => println("  [lifecycle] 追踪表持久化失败：" + e)
-        }
+        persist_tracker_if_changed(tracker_ref, last_tracker_text, tracker_path)
       }
     })
     // 等待任务完成（stop-after 触发时，watch 任务会自然结束）
@@ -800,6 +842,10 @@ pub fn remove_file_quiet(path : String) -> Unit {
 
 ///|
 async fn main {
+  // P3-FIX：stdout 无缓冲——daemon 的 stdout 重定向到 .mcp-watch.log 后走
+  // stdio 全缓冲，长驻进程日志不可见（生命周期事件断言失效）。必须在任何
+  // 输出前调用，故置于 main 最前。
+  mw_stdout_unbuffered()
   let argv = @env.args()
   let args = parse_args(argv)
   match args.command {

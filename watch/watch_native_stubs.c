@@ -162,6 +162,20 @@ static void mw_diag_overflow(unsigned int n, DWORD err) {
   fclose(f);
 }
 
+// MoonBit 侧诊断出口：把一行文本同步追加到 MW_WATCH_DIAG 文件
+//（stdio 缓冲在进程被杀时会丢，诊断必须每条 fopen/append/fclose）
+MOONBIT_FFI_EXPORT
+void mw_diag_text(moonbit_bytes_t text) {
+  if (!text) return;
+  int len = (int)Moonbit_array_length(text);
+  if (len <= 0) return;
+  char tmp[MW_PATH_MAX];
+  if (len >= MW_PATH_MAX) len = MW_PATH_MAX - 1;
+  memcpy(tmp, text, len);
+  tmp[len] = '\0';
+  mw_diag_line("%s", tmp);
+}
+
 static DWORD WINAPI mw_watch_thread(LPVOID arg) {
   g_thread_id = (unsigned long)GetCurrentThreadId();
   mw_diag_line("start tid=%lu recursive=%d filter=0x%lx", g_thread_id, g_recursive, (unsigned long)g_filter_flags);

@@ -311,6 +311,35 @@ pub fn ActionSpec::new(
 }
 
 ///|
+/// 构造带 TTL / cleanup 的 command 动作规格（P3 生命周期登记测试与
+/// 程序化规则生成用；JSON 侧仍走 loader）
+pub fn ActionSpec::new_command_with_ttl(
+  argv : Array[String]?,
+  ttl_seconds : Int32,
+  cleanup : String,
+) -> ActionSpec {
+  {
+    kind: "command",
+    argv,
+    target: None,
+    body: None,
+    ttl: ttl_seconds,
+    cleanup,
+    acceptance: None,
+    op: None,
+    message: None,
+    url: None,
+    http_method: None,
+    headers_json: None,
+    timeout_ms: DEFAULT_ACTION_TIMEOUT_MS,
+    server: None,
+    mcp_args_json: None,
+    server_args: None,
+    transport: None,
+  }
+}
+
+///|
 /// 构造 webhook 动作规格（EP-01b · schema §5）
 pub fn ActionSpec::new_webhook(
   url : String,

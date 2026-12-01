@@ -8,6 +8,7 @@ import {
   "vicTop-cw/RX-MBT/monitor" @mon,
   "moonbitlang/async/fs",
   "moonbitlang/core/json",
+  "moonbitlang/core/string",
   "moonbitlang/core/env",
   "moonbitlang/core/debug",
   "moonbitlang/core/async",

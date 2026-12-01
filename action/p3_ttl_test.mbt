@@ -1,112 +1,136 @@
 // ============================================================================
-// action/p3_ttl_test.mbt —— P3 方案 B（TTL 做实 + 诚实降级）黑盒测试
-// 覆盖：到期判定（含边界）、ttl<=0 不过期、cleanup 发出事件并移除记录、
-//       持久化 save/load 往返、trash 诚实降级的显式语义。
+// action/p3_ttl_test.mbt —— TTL 真实计时黑盒测试（三目标）
+//
+// 复审口径（2026-12-01）：**禁止伪造 ProductRecord.created_at_ns 制造到期**。
+// 本文件统一用 rx 可控墙钟：`@rx.Clock::new()` + `install_real_clock_with(wall)`
+// + `wall.advance(ms)` 推进时间——register / expired_records / cleanup_expired
+// 全部经 `@action.now_ns()` 读同一时钟源，证明的是"时间推进到点会触发"，
+// 而非"比较器对假数据判对"。
 // ============================================================================
 
 ///|
-/// 测试侧当前时刻（纳秒）：与 action 包内部 ttl_now_ns() 同口径
-fn ttl_now_ns() -> Int64 {
-  @rx.real_now() * 1_000_000L
+/// 建立受控墙钟（每个用例独立时钟，测试末尾必须 uninstall 恢复全局态）
+fn ttl_wall() -> @rx.Clock {
+  let wall = @rx.Clock::new()
+  @rx.install_real_clock_with(wall)
+  wall
 }
 
 ///|
-fn mk_record(
-  path : String,
-  age_sec : Int64,
-  ttl : Int32,
-) -> @action.ProductRecord {
-  let now = ttl_now_ns()
-  @action.ProductRecord::{
-    path,
-    created_at_ns: now - age_sec * 1_000_000_000L,
-    ttl_seconds: ttl,
-  }
+/// 统一收尾：恢复默认时钟（避免跨用例泄漏可控墙钟）
+fn ttl_teardown() -> Unit {
+  @rx.uninstall_real_clock()
 }
 
 ///|
-test "expired_records：未到期不命中" {
+test "now_ns：纳秒口径与受控墙钟严格同源（毫秒 × 1e6）" {
+  let wall = ttl_wall()
+  // 采样点一：t=0
+  assert_eq(@action.now_ns(), wall.now() * 1_000_000L)
+  // 采样点二：推进后仍严格相等（口径恒等，不是近似）
+  wall.advance(1234)
+  assert_eq(@action.now_ns(), wall.now() * 1_000_000L)
+  ttl_teardown()
+}
+
+///|
+test "now_ns：真实墙钟下为 epoch 纳秒量级（防 Int32 截断回归）" {
   @rx.install_real_clock()
-  let now = ttl_now_ns()
-  let tracker : @action.ProductTracker = {
-    records: [mk_record("a.tmp", 10L, 60)],
-  }
-  assert_eq(tracker.expired_records(now).length(), 0)
+  // 旧缺陷把毫秒 real_now 截断成 Int32 且按纳秒用；若回归，此断言必炸
+  assert_true(@action.now_ns() > 1_600_000_000_000_000_000L)
+  @rx.uninstall_real_clock()
 }
 
 ///|
-test "expired_records：已到期命中" {
-  @rx.install_real_clock()
-  let now = ttl_now_ns()
-  let tracker : @action.ProductTracker = {
-    records: [mk_record("a.tmp", 120L, 60)],
-  }
-  let expired = tracker.expired_records(now)
+test "register：created_at 采样自同一时钟源（推进前 age == 0）" {
+  let _wall = ttl_wall()
+  let tracker = @action.ProductTracker::new()
+  let t = tracker.register("a.tmp", 60)
+  assert_eq(t.records.length(), 1)
+  assert_eq(@action.now_ns() - t.records[0].created_at_ns, 0L)
+  ttl_teardown()
+}
+
+///|
+test "真实推进：ttl-1ms 未到期 → 恰好 ttl 到期（边界 age==ttl）" {
+  let wall = ttl_wall()
+  let tracker = @action.ProductTracker::new().register("edge.tmp", 2)
+  // t=1999ms：未到期
+  wall.advance(1999)
+  assert_eq(tracker.expired_records(@action.now_ns()).length(), 0)
+  // t=2000ms：恰好到期（age==ttl 视为到期）
+  wall.advance(1)
+  let expired = tracker.expired_records(@action.now_ns())
   assert_eq(expired.length(), 1)
-  assert_eq(expired[0].path, "a.tmp")
+  assert_eq(expired[0].path, "edge.tmp")
+  ttl_teardown()
 }
 
 ///|
-test "expired_records：边界 age == ttl 视为到期" {
-  @rx.install_real_clock()
-  // 构造 created_at_ns 使 age 恰好等于 ttl（用固定 now 采样避免漂移）
-  let now = ttl_now_ns()
-  let rec : @action.ProductRecord = {
-    path: "edge.tmp",
-    created_at_ns: now - 60L * 1_000_000_000L,
-    ttl_seconds: 60,
-  }
-  let tracker : @action.ProductTracker = { records: [rec], }
-  assert_eq(tracker.expired_records(now).length(), 1)
+test "真实推进：远超 TTL 必到期；未登记路径不受影响" {
+  let wall = ttl_wall()
+  let tracker = @action.ProductTracker::new().register("old.tmp", 60)
+  wall.advance(120_000)
+  let expired = tracker.expired_records(@action.now_ns())
+  assert_eq(expired.length(), 1)
+  assert_eq(expired[0].path, "old.tmp")
+  ttl_teardown()
 }
 
 ///|
-test "expired_records：ttl<=0 不过期" {
-  @rx.install_real_clock()
-  let now = ttl_now_ns()
-  let tracker : @action.ProductTracker = {
-    records: [
-      mk_record("forever.tmp", 999999L, 0),
-      mk_record("neg.tmp", 999999L, -1),
-    ],
-  }
-  assert_eq(tracker.expired_records(now).length(), 0)
+test "真实推进：ttl<=0 不过期（register 门 + expired 兜底双口径）" {
+  let wall = ttl_wall()
+  let tracker = @action.ProductTracker::new()
+  let t = tracker.register("forever.tmp", 0).register("neg.tmp", -1)
+  assert_eq(t.records.length(), 0)
+  wall.advance(999_999_000)
+  assert_eq(t.expired_records(@action.now_ns()).length(), 0)
+  ttl_teardown()
 }
 
 ///|
-test "cleanup_expired：到期记录被移除并返回计数" {
-  @rx.install_real_clock()
-  let tracker : @action.ProductTracker = {
-    records: [mk_record("old.tmp", 120L, 60), mk_record("fresh.tmp", 1L, 60)],
-  }
-  let (cleaned, remaining, expired) = tracker.cleanup_expired("/tmp")
+test "register_spec：cleanup=none 不登记（ttl>0 也不登记）" {
+  let _wall = ttl_wall()
+  let tracker = @action.ProductTracker::new()
+  let spec = @config.ActionSpec::new_command_with_ttl(
+    Some(["echo", "hi"]),
+    60,
+    "none",
+  )
+  let t = tracker.register_spec("keep.tmp", spec)
+  assert_eq(t.records.length(), 0)
+  ttl_teardown()
+}
+
+///|
+test "cleanup_expired：到期记录被移除并返回计数；未到期记录保留" {
+  let wall = ttl_wall()
+  // t=0 登记 old.tmp（ttl=60）
+  let tracker = @action.ProductTracker::new().register("old.tmp", 60)
+  // t=120s 登记 fresh.tmp（此刻 age=0）
+  wall.advance(120_000)
+  let tracker2 = tracker.register("fresh.tmp", 60)
+  // 同一时刻判定：old 到期、fresh 未到期
+  let (cleaned, remaining, expired) = tracker2.cleanup_expired("/tmp")
   assert_eq(cleaned, 1)
   assert_eq(expired[0].path, "old.tmp")
   assert_eq(remaining.records.length(), 1)
   assert_eq(remaining.records[0].path, "fresh.tmp")
+  ttl_teardown()
 }
 
 ///|
-async test "trash_file 跨目标不 panic：native 做实 / 其他目标诚实降级" {
-  // 真做实语义由 trash_native_test.mbt（native 门控）精确验证；
-  // 此处只保证三目标调用不崩溃、返回 Result。
-  match @action.trash_file("/tmp/x.tmp", "/tmp") {
-    Ok(_) => ()
-    Err(_) => ()
-  }
-}
-
-///|
-test "register：created_at 与 real_now 同口径（纳秒不截断）" {
-  @rx.install_real_clock()
-  let tracker = @action.ProductTracker::new()
-  let t = tracker.register("口径.tmp", 60)
-  assert_eq(t.records.length(), 1)
-  let rec = t.records[0]
-  let now = ttl_now_ns()
-  let age = now - rec.created_at_ns
-  // 同口径下刚注册的 age 应为秒内量级；旧实现把毫秒截断成 Int32 且单位混用，会得到负数或 1e6 倍偏差
-  assert_true(age >= 0L)
-  assert_true(age < 5L * 1_000_000_000L)
-  assert_eq(t.expired_records(now).length(), 0)
+test "cleanup_expired：同路径新登记不被旧到期牵连（按下标逐条判定）" {
+  let wall = ttl_wall()
+  // t=0：旧产物登记（ttl=1s）
+  let tracker = @action.ProductTracker::new().register("regen.tmp", 1)
+  // t=5s：同路径新产物登记（旧记录此刻已到期）
+  wall.advance(5_000)
+  let tracker2 = tracker.register("regen.tmp", 60)
+  // 判定：只有旧记录到期，新记录必须保留（旧实现按 path 匹配会把两者全删）
+  let (cleaned, remaining, _expired) = tracker2.cleanup_expired("/tmp")
+  assert_eq(cleaned, 1)
+  assert_eq(remaining.records.length(), 1)
+  assert_eq(remaining.records[0].path, "regen.tmp")
+  ttl_teardown()
 }
