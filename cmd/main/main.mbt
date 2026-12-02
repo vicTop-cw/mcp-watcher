@@ -104,7 +104,8 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
   // 等于子命令名（如 `--rules run`、路径含独立 token "search"）会把该值
   // 误判为命令。子命令只可能出现在 args[0..2] 布局位。
   let known : Array[String] = [
-    "validate", "run", "status", "stop", "start", "reload", "search", "help",
+    "validate", "run", "status", "stop", "start", "reload", "search", "rebuild",
+    "version", "help",
   ]
   let start = Ref::Ref(-1)
   let mut cmd = "help"
@@ -196,9 +197,12 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
     } else if a == "--db" && i.val + 1 < argv.length() {
       db = argv[i.val + 1]
       i.val = i.val + 2
-    } else if command == "search" && !a.has_prefix("-") && watch_dir == "" {
+    } else if (command == "search" || command == "rebuild") &&
+      !a.has_prefix("-") &&
+      watch_dir == "" {
       // T0r167 F4：文档口径 `search <watch_dir>` 位置参数
       //（首个非旗标 token；--watch-dir 旗标口径向后兼容）
+      // OPS-06：rebuild 同款位置参数口径
       watch_dir = a
       i.val = i.val + 1
     } else {
@@ -635,13 +639,54 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         )
       Ok(h) => {
         index_handle.val = Some(h)
-        index_batcher.val = Some(@index.BatchIndex::new(h))
-        source_filter.val = @watch.SourceFilter::new(
+        let sf = @watch.SourceFilter::new(
           db_path=h.db_path,
           excludes=cfg.index.exclude,
         )
+        // ARCH-04：索引语义排除移入 batcher 入口（watch 层只保留防自噬），
+        // 用户规则从此可订阅 index.exclude 命中的路径
+        index_batcher.val = Some(
+          @index.BatchIndex::with_filter(h, filter=sf, max_batch=512),
+        )
+        source_filter.val = sf
         for l in @index.status_lines(h) {
           println("  " + l)
+        }
+        // OPS-05：停机水位补扫——上次心跳（meta.heartbeat，Unix 秒）距今超过
+        // 两个心跳周期，说明停机期间有变更未被事件覆盖；按 mtime>水位增量
+        // 补扫（新增/修改；删除事件不可恢复，由下次显式重建收口）。补扫在
+        // watch 挂载前同步执行：期间 pidfile 尚未登记，start 会如实等待。
+        let hb = @index.get_meta(h.db, "heartbeat")
+        match hb {
+          Some(v) =>
+            match (Some(@string.parse_int64(v)) catch { _ => None }) {
+              Some(hb_sec) => {
+                let now_sec = @rx.real_now() / 1000L
+                if now_sec - hb_sec > 120L {
+                  println(
+                    "  [index] 检测到停机窗口（心跳距今 " +
+                    (now_sec - hb_sec).to_string() +
+                    "s），执行增量补扫…",
+                  )
+                  let r = @index.incremental_rescan(
+                    h.db,
+                    cfg.watch_dir,
+                    cfg.index,
+                    h.db_path,
+                    hb_sec,
+                  )
+                  println(
+                    "  [index] 补扫完成：目录 " +
+                    r.dirs.to_string() +
+                    "、文件 " +
+                    r.files.to_string() +
+                    " 节点已同步",
+                  )
+                }
+              }
+              None => ()
+            }
+          None => ()
         }
         // 建库完成后再挂增量订阅，防丢事件（§5.2）
         let _ = bus.subscribe("*.*", fn(ev : @rx.TriggerEvent[@watch.FsEvent]) {
@@ -732,7 +777,12 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         on_tick=fn() {
           match index_batcher.val {
             None => ()
-            Some(b) => b.flush()
+            // ARCH-03：分片预算提交——每次 tick 最多 128 条 upsert + COMMIT，
+            // 剩余留下个 tick；协作式单线程下的阻塞上界从整批（512）压到
+            // 预算值，TTL/热重载/interval 获得确定性让出节奏
+            Some(b) => {
+              let _ = b.flush_budget(128)
+            }
           }
         },
       )
@@ -811,6 +861,9 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     // 修复前：轮转只在全仓无调用点的死代码 run_scheduler 里，生产 daemon
     // 的 log/records 只增不清，长驻进程最终 OOM；logging.enabled 对守护无效。
     let log_path = daemon_log_path(cfg, cfg.watch_dir)
+    // OPS-05：心跳水位——每 12 轮（约 60s）把当前 epoch 秒写进 meta.heartbeat，
+    // 作为下次启动补扫的时间下界（停机期间变更按 mtime>水位增量补扫）
+    let hb_rounds : Ref[Int32] = Ref::Ref(0)
     let _ = group.spawn(async fn() -> Unit {
       for ;; {
         @async.sleep(LOG_FLUSH_INTERVAL_MS.to_int())
@@ -825,6 +878,19 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
           )
         }
         let _ = flush_daemon_logs(log_path, cfg.logging.enabled, log, records)
+        hb_rounds.val = hb_rounds.val + 1
+        if hb_rounds.val >= 12 {
+          hb_rounds.val = 0
+          match index_handle.val {
+            Some(h) =>
+              @index.set_meta(
+                h.db,
+                "heartbeat",
+                (@rx.real_now() / 1000L).to_string(),
+              )
+            None => ()
+          }
+        }
       }
     })
     // 等待任务完成（stop-after 触发时，watch 任务会自然结束）
@@ -947,6 +1013,11 @@ pub fn append_file(path : String, content : String) -> Unit {
 /// CODE-01：O_APPEND 真追加 C FFI（win_sys.c；成功返回 1）
 #borrow(path, content)
 extern "C" fn mw_append_file(path : Bytes, content : Bytes) -> Int32 = "mw_append_file"
+
+///|
+/// OPS-06：二进制文件拷贝 C FFI（win_sys.c；成功返回 1）——索引库备份用
+#borrow(src, dst)
+extern "C" fn mw_copy_file(src : Bytes, dst : Bytes) -> Int32 = "mw_copy_file"
 
 ///|
 /// OPS-09：日志轮转阈值（字符数；约 4MB）。超过则改名 .1 并新建空日志。
@@ -1158,15 +1229,95 @@ async fn main {
         @env.exit(code)
       }
     }
+    // OPS-06：rebuild 子命令——带备份回滚点的索引全量重建（原「损坏只能
+    // 删库重建」无回滚点，重建失败即丢全部索引）
+    "rebuild" => {
+      let code = cmd_rebuild(args)
+      if code != EXIT_SUCCESS {
+        @env.exit(code)
+      }
+    }
+    // OPS-12：version 子命令——版本 + 构建时间一行输出
+    "version" => cmd_version()
     _ => cmd_help()
   }
 }
 
 ///|
+/// OPS-12：Unix 秒 → "YYYY-MM-DD HH:MM:SS UTC"（Hinnant civil-from-days
+/// 逆变换，与 cron 包同源算法；本地无时区库，明确标注 UTC 口径）
+fn fmt_utc(sec : Int64) -> String {
+  let days = (sec / 86400L).to_int()
+  let sod = (sec % 86400L).to_int()
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let yy = if m <= 2 { y + 1 } else { y }
+  fn p2(v : Int32) -> String {
+    if v < 10 {
+      "0" + v.to_string()
+    } else {
+      v.to_string()
+    }
+  }
+
+  yy.to_string() +
+  "-" +
+  p2(m) +
+  "-" +
+  p2(d) +
+  " " +
+  p2(sod / 3600) +
+  ":" +
+  p2(sod % 3600 / 60) +
+  ":" +
+  p2(sod % 60) +
+  " UTC"
+}
+
+///|
+/// OPS-12：exe 构建时间（可执行文件 mtime）。
+/// 作用：同一 APP_VERSION 的两次构建可区分（「状态声明 = 代码真实」——
+/// 用户报障时须核对实际运行的二进制是哪一次构建）。
+/// stat 不可得（如 js/wasm 调试场景）返回 None，调用方降级省略该段。
+fn exe_build_stamp() -> String? {
+  let exe = current_exe_path()
+  if exe == "" {
+    return None
+  }
+  match @index.stat_path(exe) {
+    Some(info) => if info.ok { Some(fmt_utc(info.mtime)) } else { None }
+    None => None
+  }
+}
+
+///|
+/// OPS-12：`version` 子命令——一行输出版本 + 构建时间
+fn cmd_version() -> Unit {
+  let mut line = "mcp-watcher v" + @util.APP_VERSION
+  match exe_build_stamp() {
+    Some(ts) => line = line + " (built " + ts + ")"
+    None => ()
+  }
+  println(line)
+}
+
+///|
 fn cmd_help() -> Unit {
-  println(
-    "mcp-watcher · AI 工作区自治运行时 (v" + @util.APP_VERSION + ")",
-  )
+  // OPS-12：头部行附构建时间，区分同版本号的不同构建
+  let mut head = "mcp-watcher · AI 工作区自治运行时 (v" +
+    @util.APP_VERSION
+  match exe_build_stamp() {
+    Some(ts) => head = head + "，构建 " + ts
+    None => ()
+  }
+  println(head + ")")
   println("========================================================")
   println("四大支柱：")
   println(
@@ -1195,6 +1346,17 @@ fn cmd_help() -> Unit {
   println("              [--limit <n>] [--format text|jsonl] [--db <path>]")
   println(
     "    （索引检索：需配置 index.enabled=true 且服务已建库；退出码 0/1/2）",
+  )
+  // OPS-06：rebuild 子命令帮助
+  println("  mcp-watcher rebuild <watch_dir> [--db <path>]")
+  println(
+    "    （索引全量重建：旧库备份为 .bak 回滚点；须先 stop 守护；退出码 0/1/2）",
+  )
+  println("")
+  // OPS-12：version 子命令帮助
+  println("  mcp-watcher version")
+  println(
+    "    （输出版本号 + 可执行文件构建时间，区分同版本不同构建）",
   )
   println("")
   println(
@@ -1987,4 +2149,119 @@ async fn cmd_run_once(args : CliArgs) -> Unit {
       )
     })
   })
+}
+
+///|
+/// rebuild 子命令：带备份回滚点的索引全量重建（OPS-06）
+///
+/// 流程：旧库（+wal/shm 伴生）备份为 `.bak` → open_index(rebuild=true)
+/// 全量重建 → 重建成功后 `.bak` 保留为回滚点（人工确认后删除）；重建失败
+/// 提示从 `.bak` 恢复。守护运行中拒绝执行（双写冲突）。
+///
+/// 用法：mcp-watch rebuild <watch_dir> [--db <path>]
+/// 退出码：
+///   0 - 重建成功
+///   1 - 参数错误 / 配置校验失败 / 守护运行中
+///   2 - 索引未启用 / 重建失败
+fn cmd_rebuild(args : CliArgs) -> Int32 {
+  let watch_dir = args.watch_dir
+  if watch_dir == "" {
+    println("✗ rebuild 缺少 watch_dir 位置参数")
+    println("  用法：mcp-watch rebuild <watch_dir> [--db <path>]")
+    return EXIT_FAILURE
+  }
+  // 守护运行中拒绝（双写冲突 + 备份不完整风险）
+  let pidfile = pidfile_path(watch_dir)
+  if file_exists(pidfile) {
+    match read_file(pidfile) {
+      Ok(c) =>
+        match parse_pidfile(c) {
+          Ok(info) =>
+            if pid_is_own_watcher(info.pid) {
+              println(
+                "✗ 守护进程运行中（pid=" +
+                info.pid.to_string() +
+                "），拒绝重建",
+              )
+              println(
+                "  请先执行：mcp-watcher stop --watch-dir " + watch_dir,
+              )
+              return EXIT_FAILURE
+            }
+          Err(_) => ()
+        }
+      Err(_) => ()
+    }
+  }
+  let rules_file = watch_dir + "/" + DEFAULT_RULES_FILE
+  let cfg = match read_file(rules_file) {
+    Err(e) => {
+      println("✗ 读取配置失败：" + rules_file + "（" + e + "）")
+      return EXIT_FAILURE
+    }
+    Ok(content) =>
+      match @config.Config::from_json(content) {
+        Err(e) => {
+          println("✗ 配置校验失败：\n" + e)
+          return EXIT_FAILURE
+        }
+        Ok(c) => c
+      }
+  }
+  if !cfg.index.enabled {
+    println("✗ 索引未启用，无需重建")
+    return EXIT_INDEX_DISABLED
+  }
+  let db_path = if args.db != "" {
+    args.db
+  } else {
+    @index.resolve_db_path(watch_dir, cfg.index)
+  }
+  if !file_exists(db_path) {
+    println(
+      "✗ 索引库不存在：" +
+      db_path +
+      "（用 start 直接建库即可，无需 rebuild）",
+    )
+    return EXIT_INDEX_DISABLED
+  }
+  // ① 备份旧库（含 wal/shm 伴生；守护已停，wal 应已 checkpoint，存在则一并备）
+  let bak = db_path + ".bak"
+  if mw_copy_file(@utf8.encode(db_path), @utf8.encode(bak)) != 1 {
+    println("✗ 旧库备份失败：" + db_path + " → " + bak)
+    println(
+      "  已中止重建（原库未动，请手动检查磁盘/权限）",
+    )
+    return EXIT_INDEX_DISABLED
+  }
+  for suffix in ["-wal", "-shm"] {
+    if file_exists(db_path + suffix) {
+      let _ = mw_copy_file(
+        @utf8.encode(db_path + suffix),
+        @utf8.encode(bak + suffix),
+      )
+    }
+  }
+  println(
+    "  旧库已备份：" +
+    bak +
+    "（回滚点，重建成功确认后可手动删除）",
+  )
+  // ② 全量重建（clear_index + full_walk；失败从 .bak 恢复）
+  match @index.open_index(watch_dir, cfg.index, true) {
+    Ok(h) => {
+      println("✓ 索引重建成功")
+      for l in @index.status_lines(h) {
+        println("  " + l)
+      }
+      @index.close(h)
+      EXIT_SUCCESS
+    }
+    Err(e) => {
+      println("✗ 索引重建失败：" + e)
+      println("  回滚：将备份复制回原位后重试")
+      println("    copy /Y \"" + bak + "\" \"" + db_path + "\"")
+      EXIT_INDEX_DISABLED
+    }
+  }
 }

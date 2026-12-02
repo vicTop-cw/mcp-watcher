@@ -8,7 +8,7 @@
 //   · 路径统一规范化为 '/'（与 walk 建库一致，修复 Windows 混合分隔符）。
 //
 // A 组优化（CPU / 写 IO）：
-//   ① 源头过滤：parse 后先过 SourceFilter.rejects，明显无关路径不进 pending、
+//   ① 源头过滤：parse 后先过 SourceFilter.rejects_self（ARCH-04 拆分后仅防自噬），
 //      不发布到总线（exclude 从入库层前移到事件源）；短路顺序为
 //      「长度/前缀 → 内置段名 → exclude glob」，命中即丢，避免后续规范化+
 //      规则匹配+事务的整链路开销。
@@ -209,7 +209,7 @@ pub async fn watch_loop_native(
           let raw = @utf8.decode_lossy(pv)
           let p = normalize_slash(raw)
           // ① 源头过滤：不在监控根内 / 内置排除段 / exclude glob → 直接丢弃
-          if path_under_any(p, roots) && !filter.rejects(p) {
+          if path_under_any(p, roots) && !filter.rejects_self(p) {
             let fe = FsEvent::new(kind_to_event_type(kind), p, false, 0, 0)
             // P3-FIX：去抖 key = path + 事件类型。同 path 的 create→modify
             // 连发（如 python write_text 先建文件再写内容，同一 poll batch

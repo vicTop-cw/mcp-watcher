@@ -49,7 +49,28 @@ fn source_builtin_dir_names() -> Array[String] {
 }
 
 ///|
-/// 该路径是否应在事件源头直接丢弃
+/// 该路径是否应在事件源头直接丢弃（ARCH-04 拆分后：**仅防自噬**）
+///
+/// 原 rejects 全量判定（内置目录段 + 配置 exclude）会让被拒事件不进总线，
+/// 用户规则永远无法订阅这些路径——违背「索引旁路消费、不改变规则语义」的
+/// 设计硬约束。拆分后：
+///   - 源头（watch 循环 accept）：只判 `rejects_self`（守护自产文件，规则
+///     订阅它们只会自激，属正确性需要）；
+///   - 索引旁路（BatchIndex::push 入口）：全量 `rejects`（exclude 语义是
+///     索引专属，不再影响规则可见事件集）；
+///   - C 侧 native_excludes（内核洪流丢弃）：保留，作为**显式全局事件门禁**
+///     ——`.git`/`_build`/`node_modules` 等产物目录的事件三目标均不可订阅
+///     （放进 1024 环形缓冲会挤掉正常事件，性能硬约束），文档已声明。
+pub fn SourceFilter::rejects_self(self : SourceFilter, path : String) -> Bool {
+  if !self.enabled || self.db_path == "" {
+    return false
+  }
+  let p = normalize_slash(path)
+  p == self.db_path || p == self.db_path + "-wal" || p == self.db_path + "-shm"
+}
+
+///|
+/// 该路径是否被索引语义排除（防自噬 + 内置段 + 配置 exclude；**仅索引旁路使用**）
 pub fn SourceFilter::rejects(self : SourceFilter, path : String) -> Bool {
   if !self.enabled {
     return false

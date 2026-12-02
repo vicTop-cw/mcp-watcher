@@ -358,7 +358,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 - 双进程集成测试物料：`tests/harness/README.md`、`tests/harness/server_contract.md`
 - 申报材料：`competition/项目申报书.md`
 
-## 8. 门禁读数（2026-12-01 本机实测，提交 932ab2d）
+## 8. 门禁读数（2026-12-02 本机实测，ARCH-03/04·OPS-05/06·ARCH-01·OPS-12 修复批次）
 
 > 历史读数不引述为当前值。完整实测记录见 `reports/2026-12-01-mvp-remediation/02-gate-readings.md`。
 
@@ -367,11 +367,12 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | `moon check --target native --deny-warn` | 0 errors / 0 warnings |
 | `moon check --target js --deny-warn` | 0 errors / 0 warnings |
 | `moon check --target wasm --deny-warn` | 0 errors / 0 warnings |
-| `moon test --target native` | 344 例，failed: 0 |
-| `moon test --target js` | 234 例，failed: 0 |
-| `moon test --target wasm` | 227 例，failed: 0 |
+| `moon test --target native` | 377 例，failed: 0 |
+| `moon test --target js` | 257 例，failed: 0 |
+| `moon test --target wasm` | 249 例，failed: 0 |
 | `tests/harness/run.sh basic` | `RESULT: PASS` |
 | `tests/harness/run.sh deny` | `RESULT: PASS` |
 | `tests/harness/run.sh multi-root` | `RESULT: PASS` |
-| `python tests/harness/ttl_lifecycle/run.py` | `RESULT: PASS`（真实时钟 8.0s，TTL 到期自动回收全链路） |
+| `python tests/harness/ttl_lifecycle/run.py` | `RESULT: PASS`（真实时钟，TTL 到期自动回收全链路） |
+| `python tests/harness/index_only/run.py` | `RESULT: PASS`（index-only 守护 → 真实建库 → search 命中 / 配置 exclude 生效） |
 | `moon test --target wasm-gc` | 编译失败（RX-MBT fs_* 未绑定，依赖侧缺口） |

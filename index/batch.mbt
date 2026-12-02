@@ -26,6 +26,10 @@ pub struct BatchIndex {
   mut order : Array[String]
   mut latest : Map[String, @watch.FsEvent]
   max_batch : Int32
+  // ARCH-04：索引专属源头过滤（exclude/防自噬/内置段）——事件管线拆分后
+  // watch 层只做防自噬（rejects_self），索引语义的排除移到本入口，用户
+  // 规则从此可以订阅 index.exclude 命中的路径（不改变规则可见事件集）
+  filter : @watch.SourceFilter
 }
 
 ///|
@@ -51,6 +55,29 @@ pub fn BatchIndex::with_limit(
     } else {
       max_batch
     },
+    filter: @watch.SourceFilter::inactive(),
+  }
+}
+
+///|
+/// 指定索引旁路过滤器（ARCH-04；exclude/防自噬/内置段的索引语义排除）
+pub fn BatchIndex::with_filter(
+  h : IndexHandle,
+  filter~ : @watch.SourceFilter,
+  max_batch~ : Int32,
+) -> BatchIndex {
+  {
+    h,
+    in_txn: false,
+    applied: [],
+    order: [],
+    latest: Map([]),
+    max_batch: if max_batch <= 0 {
+      512
+    } else {
+      max_batch
+    },
+    filter,
   }
 }
 
@@ -75,6 +102,11 @@ fn apply_one(h : IndexHandle, ev : @watch.FsEvent) -> Unit {
 ///|
 /// 投递一条增量事件（并入当前批；达到上限则立即提交）
 pub fn BatchIndex::push(self : BatchIndex, ev : @watch.FsEvent) -> Unit {
+  // ARCH-04：索引语义排除在入口判定（防自噬 + 内置段 + 配置 exclude）。
+  // 被拒事件不进批量事务，语义与入库层 should_skip 一致且更前置。
+  if self.filter.rejects(ev.path) {
+    return
+  }
   if !self.in_txn {
     let _ = txn_begin(self.h.db)
     self.in_txn = true
@@ -87,7 +119,8 @@ pub fn BatchIndex::push(self : BatchIndex, ev : @watch.FsEvent) -> Unit {
   self.latest.set(ev.path, ev)
   self.applied.push(ev)
   if self.applied.length() >= self.max_batch {
-    self.flush()
+    // ARCH-03：超限按预算分片提交（非整批），保持协作让出节奏
+    let _ = self.flush_budget(self.max_batch)
   }
 }
 
@@ -97,35 +130,94 @@ pub fn BatchIndex::flush(self : BatchIndex) -> Unit {
   if !self.in_txn {
     return
   }
-  let order = self.order
-  let latest = self.latest
-  self.applied = []
-  self.order = []
-  self.latest = Map([])
-  self.in_txn = false
-  let deduped : Array[@watch.FsEvent] = []
-  for bp in order {
-    match latest.get(bp) {
-      Some(ev) => {
-        apply_one(self.h, ev)
-        deduped.push(ev)
+  // 全量语义：全部执行 + 单次 COMMIT（停机前调用，保证落盘完整）
+  let _ = self.flush_budget(self.order.length())
+}
+
+///|
+/// ARCH-03：按预算分片提交——最多执行 budget 条去重后事件并 COMMIT，
+/// 剩余留在批中（保持 BEGIN 状态，下个 tick 继续）。
+///
+/// 背景：协作式单线程 async 下，on_tick 的整批 flush（最多 512 条 upsert +
+/// COMMIT）是同步阻塞段——大批量提交期间 TTL 到期、热重载 timer、interval
+/// 触发全部被延迟（与 P3 修复的 watch 饿死同类风险）。分片把单次阻塞上界
+/// 从「整批」压到「预算条数」，协作者获得确定性的让出节奏。
+///
+/// 返回本次实际执行条数。
+pub fn BatchIndex::flush_budget(self : BatchIndex, budget : Int32) -> Int32 {
+  if !self.in_txn {
+    return 0
+  }
+  let eff_budget = if budget <= 0 { self.order.length() } else { budget }
+  // 本片要执行的路径（order 前缀切片）
+  let take = if self.order.length() <= eff_budget {
+    self.order.length()
+  } else {
+    eff_budget
+  }
+  let slice : Array[@watch.FsEvent] = []
+  let keep_order : Array[String] = []
+  let keep_latest : Map[String, @watch.FsEvent] = Map([])
+  for i in 0..<self.order.length() {
+    let bp = self.order[i]
+    if i < take {
+      match self.latest.get(bp) {
+        Some(ev) => slice.push(ev)
+        None => ()
       }
-      None => ()
+    } else {
+      keep_order.push(bp)
+      match self.latest.get(bp) {
+        Some(ev) => keep_latest.set(bp, ev)
+        None => ()
+      }
     }
   }
+  // applied 同步裁剪：只保留未在本片执行的事件（提交失败重放口径）
+  let keep_applied : Array[@watch.FsEvent] = self.applied.filter(
+    fn(ev : @watch.FsEvent) { keep_latest.get(ev.path) is Some(_) },
+  )
+  for ev in slice {
+    apply_one(self.h, ev)
+  }
+  // 剩余事件若还有，COMMIT 后必须重新开事务（见下）
+  let has_remainder = keep_applied.length() > 0
+  self.applied = keep_applied
+  self.order = keep_order
+  self.latest = keep_latest
+  self.in_txn = false
   match txn_commit(self.h.db) {
-    true => ()
+    true => {
+      if has_remainder {
+        // 未执行部分留在批中：重新 BEGIN，下个 tick 的 flush_budget 继续
+        let _ = txn_begin(self.h.db)
+        self.in_txn = true
+      }
+      slice.length()
+    }
     false => {
+      // 提交失败：回滚并把全部未提交事件（含本片未执行 + 剩余）逐条重放
       let _ = txn_rollback(self.h.db)
+      let replay : Array[@watch.FsEvent] = []
+      for ev in slice {
+        replay.push(ev)
+      }
+      for ev in self.applied {
+        replay.push(ev)
+      }
+      self.applied = []
+      self.order = []
+      self.latest = Map([])
       record_error(
         self.h.db,
         "批量事务提交失败（" +
-        deduped.length().to_string() +
+        replay.length().to_string() +
         " 条）；回退逐条重放",
       )
-      for ev in deduped {
+      for ev in replay {
         apply_event(self.h, ev)
       }
+      slice.length()
     }
   }
 }

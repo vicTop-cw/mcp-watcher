@@ -2,6 +2,51 @@
 
 版本约定：`moon.mod` / `util/version.mbt`（`APP_VERSION`）/ 本文件三处同步。
 
+## v0.2.7 — 2026-12-02（技术债第二批治理：并发/架构/运维收口）
+
+### Fixed
+
+- **ARCH-03 分片提交**：`BatchIndex::flush_budget(budget)` 把单次事件批量
+  flush 的同步阻塞上界压到预算值（守护 tick 预算 128 / push 超限 512），
+  剩余事件保持 BEGIN 状态在后续 tick 续跑——协作式单线程 async 下大批量
+  upsert+COMMIT 不再长时间独占事件循环（TTL 清扫/热重载不再被拖延）。
+- **ARCH-04 过滤旁路拆分**：watch 源头仅保留防自噬（`rejects_self`：
+  db/-wal/-shm）；索引语义排除（配置 exclude）移至 `BatchIndex::push` 入口
+  （`BatchIndex::with_filter`）；C 侧 native_excludes 显式化为全局事件门禁。
+  三层职责各自可测，`SourceFilter::rejects` 标注仅索引旁路使用。
+- **OPS-05 停机水位补扫**：meta.heartbeat（60s 周期写 Unix 秒）+
+  `incremental_rescan(since)`（全树 stat 遍历，仅 upsert mtime > 水位节点；
+  NTFS 不做目录 mtime 剪枝；删除事件不可恢复，诚实标注）——守护停机窗口
+  内的文件变更重启后自动补索引。
+- **OPS-06 rebuild 子命令**：`mw_copy_file` 二进制备份（含 wal/shm）→
+  `open_index(rebuild=true)` 全量重建 → `.bak` 回滚点；守护运行中拒绝
+  （pid 身份校验）；失败时提示恢复命令。
+- **ARCH-01 跨目标去抖统一**：js/wasm 弃用 RX-MBT `debounce_real`（值流
+  去抖会吞 create），改 `DebounceBuffer` 纯逻辑状态机——(path, event_type)
+  复合键 + 逐事件一次性 `@rx.timer` 重武装 + due 判定，与 native 循环、
+  EP-01d 防抖语义一致。
+- **OPS-12 构建时间可见**：`version` 子命令与 `--help` 头部输出可执行文件
+  mtime（UTC 格式化，Hinnant civil-from-days），区分同版本号的不同构建。
+- **OPS-11**：`init_schema` 加 `PRAGMA busy_timeout=5000`（search 只读并发
+  与守护写事务共存）。
+
+### Added
+
+- `DebounceBuffer` 纯逻辑去抖状态机 + 5 条回归测试（复合键隔离 / 尾沿发布 /
+  一次性消费 / 未登记键作废 / 分隔符防碰撞）。
+- `tests/harness/index_only/run.py`：index-only e2e（CAP-03 收口）——无规则
+  占位守护 → 真实建库（0.9s 三节点）→ search keyword/ext/递归命中 + 配置
+  exclude 生效断言；纳入 `scripts/test_all.sh` 门禁（共五场景）。
+
+### Verified（2026-12-02 实测，全门禁 9 步 PASS）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标全 0 errors / 0 warnings。
+- `moon test --target native/js/wasm`：**377 / 257 / 249 例，failed 0**。
+- e2e 五场景 `RESULT: PASS`：basic / deny / multi-root / ttl_lifecycle（真实
+  时钟 17.6s）/ index-only（8.0s）。
+- `moon fmt` 仅对本批次变更包（watch / cmd/main）执行；三目标 check 复跑
+  确认 fmt 后代码 0 errors。
+
 ## v0.2.6 — 2026-12-01（TTL 到期自动回收全链路贯通）
 
 ### Fixed

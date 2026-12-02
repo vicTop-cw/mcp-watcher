@@ -255,6 +255,80 @@ pub fn common_root(roots : Array[String]) -> String? {
   }
 }
 
+// ---------------------------------------------------------------------------
+// (path, event_type) 尾沿去抖状态机（ARCH-01 · 跨目标统一）
+//
+// 语义与 EP-01d 防抖、native watch_loop_native 一致：
+//   · 复合键 (path, event_type)——同路径 create 与 modify 各自独立去抖，
+//     旧值流去抖（RX-MBT debounce_real）会把窗口内的 create 整类吞掉；
+//   · 尾沿发布——同键突发下先武装的 timer 醒来 due 不成立自然作废，
+//     最后一次武装的 timer 完成发布（只发最新值）。
+// 纯逻辑、无时钟依赖：now/wake 由调用方注入（native 循环用轮询时钟、
+// js/wasm 用 @rx.timer + real_now），本状态机三目标共享、可直接单测。
+// ---------------------------------------------------------------------------
+
+///|
+/// 去抖复合键：`\u{1f}` 为路径中不可能出现的控制字符分隔符
+pub fn debounce_key(path : String, etype : String) -> String {
+  path + "\u{1f}" + etype
+}
+
+///|
+/// (path, event_type) 尾沿去抖状态机
+pub struct DebounceBuffer {
+  /// 键 → 待发布最新事件
+  pending : Map[String, FsEvent]
+  /// 键 → 最后一次到达时刻（毫秒）
+  at : Map[String, Int64]
+}
+
+///|
+pub fn DebounceBuffer::new() -> DebounceBuffer {
+  { pending: Map([]), at: Map([]), }
+}
+
+///|
+/// 事件到达：登记最新值与到达时刻，返回复合键（调用方据此武装 timer）
+pub fn DebounceBuffer::touch(
+  self : DebounceBuffer,
+  path : String,
+  etype : String,
+  fe : FsEvent,
+  now : Int64,
+) -> String {
+  let key = debounce_key(path, etype)
+  self.pending.set(key, fe)
+  self.at.set(key, now)
+  key
+}
+
+///|
+/// timer 醒来：仅当距该键最后一次到达满窗口（wake - t0 >= window_ms）时
+/// 发布并清除登记，返回 Some(最新事件)；due 不成立或键已消费返回 None。
+pub fn DebounceBuffer::fire_if_due(
+  self : DebounceBuffer,
+  key : String,
+  wake : Int64,
+  window_ms : Int64,
+) -> FsEvent? {
+  match self.at.get(key) {
+    Some(t0) =>
+      if wake - t0 >= window_ms {
+        match self.pending.get(key) {
+          Some(latest) => {
+            let _ = self.pending.remove(key)
+            let _ = self.at.remove(key)
+            Some(latest)
+          }
+          None => None
+        }
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
 ///|
 /// 订阅 rx 监控源（多根合并版 · 方案 B）
 ///
@@ -285,23 +359,47 @@ pub fn subscribe_watch_multi(
     }
   }
   let source = rx_watch_source(watch_root, recursive)
-  // 去抖在订阅链上做（development-plan §2 修正 #2）：
-  // debounce_real 需要真实时钟驱动，且会合并连续事件，只发最后一个。
-  let obs = if debounce_ms > 0L {
-    source.debounce_real(debounce_ms)
-  } else {
-    source
+  // ARCH-01：跨目标去抖统一为 (path, event_type) 复合键 + 尾沿语义。
+  // 旧实现走 RX-MBT 的 source.debounce_real——按值流去抖、窗口内只发最后
+  // 一个值，同路径 create→modify 连发会把 create 整类吞掉（events=["create"]
+  // 的规则永不触发，与 P3 native 修复前的缺陷同源）。改为 EP-01d 同款
+  // 「逐事件一次性 @rx.timer 重武装 + due 判定」：每事件登记 (path,type)
+  // 键的到达时刻并武装 timer，只有最后一次武装的 timer 醒来时 due 成立
+  // ——同类型多次事件尾沿去抖，不同类型各自投递，与 native 循环语义一致。
+  if debounce_ms <= 0L {
+    let _ = source.subscribe_on_next(fn(ev : @mon.WatchEvent) {
+      // 方案 B 事件过滤：只投递属于任一监控根的事件
+      if !path_under_any(ev.path, roots) {
+        return
+      }
+      let fe = from_rx_event(ev)
+      // EP-01a 暂停门控：paused 期间事件不投递（resume 后恢复）
+      if !paused.val {
+        bus.publish(event_name(fe), fe)
+      }
+    })
+    return
   }
-  let _ = obs.subscribe_on_next(fn(ev : @mon.WatchEvent) {
-    // 方案 B 事件过滤：只投递属于任一监控根的事件
+  // debounce > 0：(path,type) 尾沿去抖（DebounceBuffer 纯逻辑状态机）
+  let pending = DebounceBuffer::new()
+  let _ = source.subscribe_on_next(fn(ev : @mon.WatchEvent) {
     if !path_under_any(ev.path, roots) {
       return
     }
     let fe = from_rx_event(ev)
-    // EP-01a 暂停门控：paused 期间事件不投递（resume 后恢复）
-    if !paused.val {
-      bus.publish(event_name(fe), fe)
-    }
+    let key = pending.touch(ev.path, event_name(fe), fe, @rx.real_now())
+    let _ = @rx.timer(debounce_ms).subscribe_on_next(fn(_t : Int64) {
+      // due 判定：距该键最后一次到达满窗口才发布（突发下先武装的 timer
+      // 醒来 due 不成立自然作废，最后一次武装的 timer 完成尾沿发布）
+      let wake = @rx.real_now()
+      match pending.fire_if_due(key, wake, debounce_ms) {
+        Some(latest) =>
+          if !paused.val {
+            bus.publish(event_name(latest), latest)
+          }
+        None => ()
+      }
+    })
   })
 }
 

@@ -323,6 +323,41 @@ run_ttl_e2e() {
 }
 run_ttl_e2e
 
+# CAP-03：index-only e2e——索引检索链路此前无 e2e 覆盖（仅单测 + 手工验证）。
+# 判绿纪律同 ttl_e2e：退出码 + ^RESULT: PASS 双判。
+run_index_e2e() {
+  local outfile
+  outfile="$(mktemp -d)/index-e2e.log"
+
+  if is_skipped "index-e2e"; then
+    printf '\n>>> [index-e2e] SKIP\n'
+    SUMMARY_ROWS+=("index-e2e|SKIP|-- 按 --skip 跳过 --|0")
+    return 0
+  fi
+
+  printf '\n>>> [index-e2e] index-only 守护 → 真实建库 → search 命中\n'
+  local t0 t1 rc
+  t0=$(now_ms)
+  python3 "${SCRIPT_DIR}/../tests/harness/index_only/run.py" > "$outfile" 2>&1
+  rc=$?
+  t1=$(now_ms)
+
+  local verdict detail
+  if [ "$rc" -ne 0 ]; then
+    verdict="FAIL"; detail="index_only/run.py 退出码 $rc"
+    [ "$QUIET" -eq 0 ] && tail -n 30 "$outfile"
+  elif grep -q '^RESULT: PASS' "$outfile"; then
+    verdict="PASS"; detail="index-only 建库与检索全链路绿"
+  else
+    verdict="FAIL"; detail="index_only 未见 RESULT: PASS"
+    [ "$QUIET" -eq 0 ] && tail -n 30 "$outfile"
+  fi
+  printf '    --> %s  %s  (%s ms)\n' "$verdict" "$detail" "$((t1 - t0))"
+  SUMMARY_ROWS+=("index-e2e|$verdict|$detail|$((t1 - t0))")
+  [ "$verdict" = "PASS" ] || OVERALL_RC=1
+}
+run_index_e2e
+
 echo
 echo "============================================================================="
 echo " SUMMARY  (moon=$MOON_VERSION)"

@@ -136,13 +136,14 @@ Remove-Item 'D:\work\clip\__probe.txt'   # 删除后应命中 0 条
 ```powershell
 cd E:\IDEProjects\AI\mcp-watcher
 moon check --target native --deny-warn;  moon check --target js --deny-warn;  moon check --target wasm --deny-warn   # 三个 0 error 0 warning
-moon test  --target native   # 344 例
-moon test  --target js       # 234 例
-moon test  --target wasm     # 227 例
+moon test  --target native   # 377 例
+moon test  --target js       # 257 例
+moon test  --target wasm     # 249 例
 moon fmt --check
 moon build --target native cmd/main   # 产物 _build/native/debug/build/cmd/main/main.exe
 bash tests/harness/run.sh basic;  bash tests/harness/run.sh deny;  bash tests/harness/run.sh multi-root
 python tests/harness/ttl_lifecycle/run.py   # TTL 到期自动回收 e2e（真实时钟）
+python tests/harness/index_only/run.py      # index-only 守护 → 建库 → search 命中 e2e
 ```
 
 - 重新构建前先 `stop` 两个守护，否则 `LNK1104: 无法打开 main.exe`（文件被运行中的进程占用）。

@@ -402,3 +402,154 @@ async test "ensure_fts: 能力返回与探测结论一致" {
     @index.FtsDisabled => assert_false(searchable)
   }
 }
+
+///|
+/// ARCH-03：flush_budget 分片提交——预算条数执行+COMMIT，剩余保留批中，
+/// 下轮继续；全部到库后与整批 flush 语义一致
+async test "batch: flush_budget 分片提交（预算上界 + 余量续跑）" {
+  let base = setup_base("index-test-batch-budget")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/seed.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let before = @index.node_count(h.db)
+      let b = @index.BatchIndex::with_limit(h, max_batch=512)
+      // 投 5 个不同路径
+      for i in 0..<5 {
+        let p = base + "/f" + i.to_string() + ".md"
+        @fs.write_file(p, "x")
+        b.push(@watch.FsEvent::new(@config.EventType::Create, p, false, 0, 1))
+      }
+      assert_true(b.pending_count() == 5)
+      // 预算 2：本次只执行 2 条并提交，剩余 3 条留在批中
+      let did = b.flush_budget(2)
+      assert_true(did == 2)
+      assert_true(b.pending_count() == 3)
+      assert_true(@index.node_count(h.db) == before + 2L)
+      // 续跑：预算 2 再提交 2 条
+      let did2 = b.flush_budget(2)
+      assert_true(did2 == 2)
+      assert_true(b.pending_count() == 1)
+      // 收尾：flush 全量提交剩余 1 条，最终与整批语义一致（5 行全入库）
+      b.flush()
+      assert_true(b.pending_count() == 0)
+      assert_true(@index.node_count(h.db) == before + 5L)
+      let hit = @index.search(h.db, mk_opts("f4.md", "", "", 0L, 0L, 0))
+      assert_true(hit.length() == 1)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+/// ARCH-04：batcher 入口的索引语义排除——exclude/防自噬路径被 push 拒绝，
+/// 不进批量事务；非排除路径正常入库
+async test "batch: filter 入口排除 exclude 路径（ARCH-04）" {
+  let base = setup_base("index-test-batch-filter")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/seed.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let before = @index.node_count(h.db)
+      let sf = @watch.SourceFilter::new(
+        db_path=h.db_path,
+        excludes=["**/build-out/**"],
+      )
+      let b = @index.BatchIndex::with_filter(h, filter=sf, max_batch=512)
+      // exclude 命中 → 被入口拒绝，不入库（父目录故意不创建：事件由真实
+      // 文件系统变更产生，push 层判定不依赖文件存在）
+      let p1 = base + "/build-out/artifact.o"
+      b.push(@watch.FsEvent::new(@config.EventType::Create, p1, false, 0, 1))
+      // 防自噬：db 本体事件被拒绝
+      b.push(
+        @watch.FsEvent::new(
+          @config.EventType::Modify,
+          h.db_path + "-wal",
+          false,
+          0,
+          1,
+        ),
+      )
+      // 正常路径 → 入库
+      let p2 = base + "/keep.md"
+      @fs.write_file(p2, "x")
+      b.push(@watch.FsEvent::new(@config.EventType::Create, p2, false, 0, 1))
+      b.flush()
+      assert_true(@index.node_count(h.db) == before + 1L)
+      let hit = @index.search(h.db, mk_opts("keep.md", "", "", 0L, 0L, 0))
+      assert_true(hit.length() == 1)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+/// ARCH-04：rejects_self 只判防自噬（watch 层专用）——exclude/内置段不再
+/// 在源头拦截，规则可见事件集不受索引配置影响
+test "source_filter: rejects_self 仅防自噬（ARCH-04 拆分）" {
+  let sf = @watch.SourceFilter::new(
+    db_path="/w/.mcp-watch-index.db",
+    excludes=["**/build/**"],
+  )
+  // 防自噬命中
+  assert_true(sf.rejects_self("/w/.mcp-watch-index.db"))
+  assert_true(sf.rejects_self("/w/.mcp-watch-index.db-wal"))
+  // exclude / 内置段不再属于源头判定
+  assert_false(sf.rejects_self("/w/build/artifact.o"))
+  assert_false(sf.rejects_self("/w/.git/config"))
+  // 全量 rejects 仍拦截（索引旁路口径）
+  assert_true(sf.rejects("/w/build/artifact.o"))
+  assert_true(sf.rejects("/w/.git/config"))
+  // 未启用时两者均放行
+  let off = @watch.SourceFilter::inactive()
+  assert_false(off.rejects_self("/x/any"))
+  assert_false(off.rejects("/x/any"))
+}
+
+///|
+/// OPS-05：停机水位补扫——水位之后的变更节点被同步入库，水位前未变更节点
+/// 不产生写放大；补扫不产生重复节点（幂等 upsert）
+async test "rescan: incremental_rescan 按 mtime 水位补扫（OPS-05）" {
+  let base = setup_base("index-test-rescan")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/old.md", "old")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let before = @index.node_count(h.db)
+      // 模拟停机窗口内的变更：新文件 + 旧文件内容重写（mtime 刷新）
+      @fs.write_file(base + "/new.md", "new")
+      @fs.write_file(base + "/old.md", "rewritten")
+      // 以「刚写入文件的 mtime + 1」作为当前时刻基准（不依赖时钟包导入）
+      let now_sec = match @index.stat_path(base + "/new.md") {
+        Some(i) => i.mtime + 1L
+        None => abort("stat failed")
+      }
+      // 补扫：水位 = 全量建库前的时刻（宽水位确保命中；真实场景取心跳）
+      let r = @index.incremental_rescan(
+        h.db,
+        base,
+        h.cfg,
+        h.db_path,
+        now_sec - 600L,
+      )
+      assert_true(r.files >= 2L)
+      // 幂等：节点数不翻倍，且新内容可检索
+      assert_true(@index.node_count(h.db) == before + 1L)
+      let hit = @index.search(h.db, mk_opts("new.md", "", "", 0L, 0L, 0))
+      assert_true(hit.length() == 1)
+      // 未来水位：全部节点早于水位 → 零写入
+      let r2 = @index.incremental_rescan(
+        h.db,
+        base,
+        h.cfg,
+        h.db_path,
+        now_sec + 600L,
+      )
+      assert_true(r2.files == 0L && r2.dirs == 0L)
+      @index.close(h)
+    }
+  }
+}

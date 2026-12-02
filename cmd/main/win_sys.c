@@ -88,6 +88,43 @@ moonbit_bytes_t mw_pid_image_path(int32_t pid) {
 }
 
 // ---------------------------------------------------------------------------
+// OPS-06：二进制文件拷贝（rebuild 子命令备份旧索引库用——fs_read_text 是
+// 文本语义，会破坏 SQLite 二进制库）。逐块拷贝，成功返回 1，失败 0。
+int32_t mw_copy_file(moonbit_bytes_t src, moonbit_bytes_t dst) {
+  if (!src || !dst) return 0;
+  int32_t src_len = Moonbit_array_length(src);
+  int32_t dst_len = Moonbit_array_length(dst);
+  if (src_len <= 0 || dst_len <= 0) return 0;
+  char src_buf[1024];
+  char dst_buf[1024];
+  if (src_len >= 1000 || dst_len >= 1000) return 0;
+  memcpy(src_buf, (const char *)src, (size_t)src_len);
+  src_buf[src_len] = '\0';
+  memcpy(dst_buf, (const char *)dst, (size_t)dst_len);
+  dst_buf[dst_len] = '\0';
+  FILE *in = fopen(src_buf, "rb");
+  if (!in) return 0;
+  FILE *out = fopen(dst_buf, "wb");
+  if (!out) {
+    fclose(in);
+    return 0;
+  }
+  char chunk[65536];
+  size_t n;
+  int32_t ok = 1;
+  while ((n = fread(chunk, 1, sizeof(chunk), in)) > 0) {
+    if (fwrite(chunk, 1, n, out) != n) {
+      ok = 0;
+      break;
+    }
+  }
+  if (ferror(in)) ok = 0;
+  fclose(in);
+  if (fclose(out) != 0) ok = 0;
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
 // CODE-01：真 O_APPEND 追加写（test-mode results.jsonl 每条一次追加，
 // 原读-改-写实现累计 O(N²) 字节；fopen "ab" 直写消除平方放大）
 // 按 RX-MBT fs stub 同款模式：moonbit_bytes_t + Moonbit_array_length，
