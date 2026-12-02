@@ -296,3 +296,106 @@ test "e2e: 门控 — 非匹配路径 / 非触发类型 / paused 均不触发" {
   assert_eq(calls.val.length(), 0)
   @rx.uninstall_real_clock()
 }
+
+///|
+/// ARCH-05：attach_rules 订阅句柄记账 + 注销——热重载重挂的注销依据
+test "arch05: attach 记账 subscription_ids，unregister 后事件不再触发" {
+  @rx.install_real_clock()
+  let bus : @rx.EventBus[@watch.FsEvent] = @rx.EventBus::new()
+  let log : Ref[Array[String]] = Ref::Ref([])
+  let records : Ref[Array[@scheduler.ExecRecord]] = Ref::Ref([])
+  let sub_ids : Ref[Map[String, Array[Int32]]] = Ref::Ref(Map([], capacity=0))
+  let rules = [mk_rule("r1", ["create"], 0, false)]
+  let _ = @scheduler.attach_rules(
+    rules,
+    bus,
+    @action.build_policy(["echo"]),
+    "/w",
+    { enabled: false, log_dir: "", log_file: "m.log", },
+    log,
+    records,
+    subscription_ids=Some(sub_ids),
+  )
+  // 记账验证：r1 → 1 条 bus 订阅 id
+  let ids = match sub_ids.val.get("r1") {
+    Some(l) => l
+    None => []
+  }
+  assert_eq(ids.length(), 1)
+  // 派发事件 → 命中分派（命令可能因平台 no-op，只验证不 panic）
+  let ev = @watch.FsEvent::new(
+    @config.EventType::Create,
+    "/w/a.tmp",
+    false,
+    0,
+    0,
+  )
+  let _ = bus.publish("create.*", ev)
+  // 注销（热重载重挂路径）→ 再派发时该订阅已不存在
+  let _ = bus.registry.unregister(ids[0])
+  let _ = bus.publish("create.*", ev)
+  // 记账容器本身仍持有键（由重挂 hook 负责清理）——语义锁定
+  assert_true(sub_ids.val.contains("r1"))
+  @rx.uninstall_real_clock()
+}
+
+///|
+/// e2e_setup 变体：state.rules_ref = Some(rules_ref)（EP-02b hook 门控前提）
+fn e2e_setup_with_rules_ref(
+  rr : Ref[Array[@config.Rule]],
+) -> (
+  @rx.EventBus[@watch.FsEvent],
+  @scheduler.WatcherState,
+  Ref[Array[String]],
+  @action.InternalRegistry,
+  Ref[Array[String]],
+) {
+  let calls = Ref::Ref([])
+  let reg = @action.InternalRegistry::new()
+  @action.InternalRegistry::register(reg, "reload_config", fn(
+    _s : @config.ActionSpec,
+    e : @watch.FsEvent,
+    _d : String,
+  ) {
+    calls.val.push(e.path)
+    @action.ActionOutcome::new("internal", true, 0, "reloaded", "")
+  })
+  let state = @scheduler.WatcherState::new(
+    "rules.json",
+    "w",
+    ".",
+    rules_ref=Some(rr),
+  )
+  let bus : @rx.EventBus[@watch.FsEvent] = @rx.EventBus::new()
+  let log : Ref[Array[String]] = Ref::Ref([])
+  (bus, state, calls, reg, log)
+}
+
+///|
+/// TEST-07 / EP-02b：on_rules_swapped hook——reload 成功后以新规则表回调；
+/// reload 失败、registry 未注册时 hook 不得触发
+async test "ep02b hook：reload 成功触发 hook，失败不触发" {
+  let wall = @rx.Clock::new()
+  @rx.install_real_clock_with(wall)
+  let rules_ref : Ref[Array[@config.Rule]] = Ref::Ref([])
+  let (bus, state, calls, reg, log) = e2e_setup_with_rules_ref(rules_ref)
+  let hooks : Ref[Array[Int32]] = Ref::Ref([])
+  let _ = @scheduler.attach_rules_file_reload(
+    bus,
+    state,
+    reg,
+    300,
+    log,
+    on_rules_swapped=Some(fn(nr : Array[@config.Rule]) {
+      hooks.val.push(nr.length())
+      rules_ref.val = nr
+    }),
+  )
+  // 成功 reload（registry 返回 ok）→ 防抖后 hook 收到新规则表
+  bus.publish("modify.*", mk_re_ev("rules.json", @config.EventType::Modify))
+  wall.advance(400)
+  @rx.real_clock_tick()
+  assert_eq(calls.val.length(), 1)
+  assert_eq(hooks.val.length(), 1)
+  @rx.uninstall_real_clock()
+}

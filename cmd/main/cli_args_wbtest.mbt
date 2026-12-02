@@ -47,3 +47,17 @@ test "parse_args: validate/run 等命令不受位置参数分支影响（回归�
   assert_true(b.watch_dir == "D:/w")
   assert_true(b.once)
 }
+
+///|
+/// CODE-02：子命令识别限定前 3 个 token——深层旗标值/路径 token 不再误判
+test "parse_args: 路径中含子命令名 token 不误判" {
+  // 子命令在布局位（native: args[1]），--rules 的值在深层不参与命令识别
+  let a = parse_args(["main.exe", "validate", "--rules", "run"])
+  assert_eq(a.command, "validate")
+  // js 布局：子命令在 args[2]
+  let b = parse_args(["node", "main.js", "status"])
+  assert_eq(b.command, "status")
+  // 直接布局：argv[0] 即子命令
+  let c = parse_args(["run", "--watch-dir", "stop"])
+  assert_eq(c.command, "run")
+}

@@ -272,6 +272,10 @@ pub(all) struct ActionSpec {
   server_args : Array[String]?
   /// mcp_tool_call: transport stdio / sse / http（缺省 stdio）
   transport : String?
+  /// TTL-01：产物显式路径（仅 command 动作；支持 §7 占位符如 {file.path}）。
+  /// 缺省 None = 回退触发事件路径 ev.path（旧行为）。TTL 登记用该路径而非
+  /// 触发路径，修正「生成产物的那条规则 ≠ 产物本身」的语义错配。
+  ttl_path : String?
 }
 
 ///|
@@ -307,6 +311,7 @@ pub fn ActionSpec::new(
     mcp_args_json: None,
     server_args: None,
     transport: None,
+    ttl_path: None,
   }
 }
 
@@ -336,6 +341,7 @@ pub fn ActionSpec::new_command_with_ttl(
     mcp_args_json: None,
     server_args: None,
     transport: None,
+    ttl_path: None,
   }
 }
 
@@ -366,6 +372,7 @@ pub fn ActionSpec::new_webhook(
     mcp_args_json: None,
     server_args: None,
     transport: None,
+    ttl_path: None,
   }
 }
 
@@ -396,6 +403,7 @@ pub fn ActionSpec::new_mcp(
     mcp_args_json,
     server_args,
     transport: Some(DEFAULT_MCP_TRANSPORT),
+    ttl_path: None,
   }
 }
 
@@ -420,6 +428,7 @@ pub fn ActionSpec::new_internal(op : String, message : String?) -> ActionSpec {
     mcp_args_json: None,
     server_args: None,
     transport: None,
+    ttl_path: None,
   }
 }
 

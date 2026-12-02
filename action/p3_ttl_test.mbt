@@ -120,17 +120,57 @@ test "cleanup_expired：到期记录被移除并返回计数；未到期记录�
 }
 
 ///|
-test "cleanup_expired：同路径新登记不被旧到期牵连（按下标逐条判定）" {
+test "register_at：同路径幂等 upsert（旧记录被最新 created_at 覆盖）" {
   let wall = ttl_wall()
   // t=0：旧产物登记（ttl=1s）
   let tracker = @action.ProductTracker::new().register("regen.tmp", 1)
-  // t=5s：同路径新产物登记（旧记录此刻已到期）
+  // t=5s：同路径新产物登记——TTL-02 幂等 upsert：旧记录被覆盖为最新
+  // created_at，而非追加第二条。物理上文件已被覆盖，旧 created_at 对应
+  // 的文件已不存在，保留旧记录只会让 sweep 回收错对象。
   wall.advance(5_000)
   let tracker2 = tracker.register("regen.tmp", 60)
-  // 判定：只有旧记录到期，新记录必须保留（旧实现按 path 匹配会把两者全删）
-  let (cleaned, remaining, _expired) = tracker2.cleanup_expired("/tmp")
-  assert_eq(cleaned, 1)
+  // 幂等断言：只有一条记录，且 created_at 是 t=5s（60s TTL 下未到期）
+  assert_eq(tracker2.records.length(), 1)
+  let expired = tracker2.expired_records(@action.now_ns())
+  assert_eq(expired.length(), 0)
+  let (cleaned, remaining, _e) = tracker2.cleanup_expired("/tmp")
+  assert_eq(cleaned, 0)
   assert_eq(remaining.records.length(), 1)
   assert_eq(remaining.records[0].path, "regen.tmp")
+  ttl_teardown()
+}
+
+///|
+test "ttl_path：占位符展开后登记产物路径（run_action 口径）" {
+  let spec = {
+    ..@config.ActionSpec::new_command_with_ttl(Some(["python"]), 2, "trash"),
+    ttl_path: Some("{file.dir}/report.md"),
+  }
+  let ev = @watch.FsEvent::new(
+    @config.EventType::Create,
+    "/w/job-1.tmp",
+    false,
+    0,
+    0,
+  )
+  // run_action 内展开 ttl_path 的路径口径：{file.dir} → 触发文件目录。
+  // 这里复刻 run_action 登记段的展开逻辑（纯函数直测，无需真实进程）：
+  let tpl = match spec.ttl_path {
+    Some(t) => t
+    None => ""
+  }
+  let (artifact, _w) = @action.render_placeholders(tpl, ev, "/w", "t")
+  assert_eq(artifact, "/w/report.md")
+  let t = @action.ProductTracker::new().register_spec(artifact, spec)
+  assert_eq(t.records.length(), 1)
+  assert_eq(t.records[0].path, "/w/report.md")
+  // 未配置 ttl_path 时回退触发路径（旧行为不变）
+  let spec2 = @config.ActionSpec::new_command_with_ttl(
+    Some(["python"]),
+    2,
+    "trash",
+  )
+  let t2 = @action.ProductTracker::new().register_spec(ev.path, spec2)
+  assert_eq(t2.records[0].path, "/w/job-1.tmp")
   ttl_teardown()
 }

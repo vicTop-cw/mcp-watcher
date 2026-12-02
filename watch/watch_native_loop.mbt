@@ -78,7 +78,16 @@ extern "c" fn mw_watch_thread_id() -> UInt32 = "mw_watch_thread_id"
 pub extern "c" fn mw_watch_overflow() -> UInt32 = "mw_watch_overflow"
 
 ///|
-/// 单调毫秒时钟：与 C 侧去抖/到期判定同源，避免跨时钟漂移
+/// 单调毫秒时钟（GetTickCount64，自系统启动起算；epoch 语义见下注）
+///
+/// ARCH-06 时钟口径声明（三套时钟并存，**不可互换**）：
+///   - `mw_now_ms()`（本函数，C 侧 GetTickCount64）：watch 循环 tick 与
+///     native 自建循环的去抖窗口计时——只做自启动单调毫秒差值运算；
+///   - `@rx.real_now()`（@async.now，epoch 毫秒）：TTL / 热重载 / interval
+///     等业务时间语义的唯一口径（action.now_ns 的毫秒源）；
+///   - `now_ns()`（action 包）：TTL 登记与回收桶命名，= real_now × 1e6。
+/// 两套毫秒钟分辨率相同但纪元不同（GetTickCount64 自启动 vs epoch），
+/// delta 运算各自单调正确，但**跨模块时间线不可直接对拍**（排障时注意）。
 extern "c" fn mw_now_ms() -> Int64 = "mw_now_ms"
 
 ///|
@@ -153,7 +162,20 @@ pub async fn watch_loop_native(
   let mut sleep_ms = POLL_SLEEP_MS
   let mut idle_rounds = 0
   let stopped = Ref::Ref(false)
+  // ARCH-02：C 侧环形缓冲溢出 / exclude 丢弃计数此前只导出不消费——
+  // 洪峰丢事件后索引与规则同时漏报且无告警。此处周期检测，首次发现即
+  // 打印告警（每 10s 最多一条，避免刷屏），让丢事件可发现。
+  let mut last_overflow_report = 0L
   while !stopped.val {
+    let ovf = mw_watch_overflow()
+    if ovf > 0 && tick - last_overflow_report >= 10000L {
+      println(
+        "⚠️ [watch] 内核事件缓冲溢出/失效 " +
+        ovf.to_string() +
+        " 次——部分文件事件可能已丢失，建议降低变更洪峰或缩小监控范围",
+      )
+      last_overflow_report = tick
+    }
     // A 组④（P3-FIX 修订）：空闲等待用 @async.sleep（协作式让出）而非
     // mw_watch_wait（C FFI 内核等待）。MoonBit 协作式 async 单线程下，
     // FFI 阻塞冻结整个运行时线程——watch 任务循环体无任何 await 让位点，

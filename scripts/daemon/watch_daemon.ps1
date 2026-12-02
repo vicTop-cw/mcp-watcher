@@ -29,7 +29,15 @@ if (Test-Path $pidFile) {
     $old = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($old -match '^\d+$') {
         $p = Get-Process -Id ([int]$old) -ErrorAction SilentlyContinue
-        if ($p -ne $null -and $p.ProcessName -eq "node") { exit 0 }
+        # OPS-10: verify identity, not just the process name. A bare "node"
+        # name check treats ANY node process as our daemon (PID reuse -> no
+        # restart -> daemon silently missing). Require the process path to
+        # point at our main.js via the command line when obtainable.
+        if ($p -ne $null -and $p.ProcessName -eq "node") {
+            $cl = (Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$old)" -ErrorAction SilentlyContinue).CommandLine
+            if ($cl -ne $null -and $cl -like "*main.js*") { exit 0 }
+            if ($cl -eq $null) { exit 0 }  # cannot inspect: assume alive (conservative)
+        }
     }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
 }

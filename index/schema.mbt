@@ -19,6 +19,9 @@ pub fn init_schema(db : @sqlite.Database) -> Unit {
   // 兼容性：PRAGMA 失败不致命（WAL 不可用时回退 journal 默认）
   let _ = db.exec("PRAGMA journal_mode=WAL")
   let _ = db.exec("PRAGMA synchronous=NORMAL")
+  // OPS-11：busy_timeout——CLI search 与 daemon 并发访问同一库时，
+  // 无超时默认 SQLITE_BUSY 立即失败；5 秒窗口覆盖正常事务跨度
+  let _ = db.exec("PRAGMA busy_timeout=5000")
   // 旧版（v1）结构先原地重建为 v2，再走幂等建表
   migrate_fs_nodes_v2(db)
   let _ = db.exec(

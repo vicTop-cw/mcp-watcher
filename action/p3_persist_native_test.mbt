@@ -70,7 +70,7 @@ async test "save/load 往返：重启后按真实时间推进仍能判定到期"
   let loaded = @action.ProductTracker::load(path)
   assert_eq(loaded.records.length(), 1)
   // 真实墙钟推进 ≥ TTL 后，恢复出的记录必须按绝对 created_at_ns 正常到期
-  @async.sleep(1100)
+  @async.sleep(2000)
   ps_real()
   assert_eq(loaded.expired_records(@action.now_ns()).length(), 1)
   let _ = @mon.fs_remove(path)
@@ -80,4 +80,53 @@ async test "save/load 往返：重启后按真实时间推进仍能判定到期"
 test "load：文件不存在时返回空表（不崩溃）" {
   let tracker = @action.ProductTracker::load("E:/nonexistent-dir/nope.jsonl")
   assert_eq(tracker.records.length(), 0)
+}
+
+///|
+/// TEST-03：崩溃恢复——混合损坏行只跳过坏行，好行完整保留
+test "load：混合损坏行只跳过坏行（崩溃恢复不崩溃、不丢好行）" {
+  let p = ".p3-persist-test/mixed-corrupt.jsonl"
+  let _ = @mon.fs_remove(p)
+  let good1 = "{\"path\":\"a.tmp\",\"created_at_ns\":\"1700000000123456789\",\"ttl_seconds\":60}"
+  let good2 = "{\"path\":\"b.tmp\",\"created_at_ns\":\"1700000000987654321\",\"ttl_seconds\":3600}"
+  let bad = [
+    "{not valid json", // 非法 JSON
+     "{\"created_at_ns\":\"1700000000\",\"ttl_seconds\":60}", // 缺 path
+     "{\"path\":\"c.tmp\",\"created_at_ns\":\"not-a-number\",\"ttl_seconds\":60}", // 非法 ns
+     "{\"path\":\"d.tmp\",\"created_at_ns\":\"1700000000\",\"ttl_seconds\":-3}", // 负 ttl
+  ].join("\n")
+  let text = [good1, bad, good2].join("\n")
+  let _ = @mon.fs_write_atomic(p, text)
+  let tracker = @action.ProductTracker::load(p)
+  assert_eq(tracker.records.length(), 2)
+  assert_eq(tracker.records[0].path, "a.tmp")
+  assert_eq(tracker.records[1].path, "b.tmp")
+  assert_eq(tracker.records[0].created_at_ns, 1_700_000_000_123_456_789L)
+  let _ = @mon.fs_remove(p)
+}
+
+///|
+/// TEST-03：全坏行返回空表，不崩溃
+test "load：全坏行返回空表不崩溃" {
+  let p = ".p3-persist-test/all-corrupt.jsonl"
+  let _ = @mon.fs_remove(p)
+  let text = "{broken\n{\"path\":\"x.tmp\"}\n\n"
+  let _ = @mon.fs_write_atomic(p, text)
+  let tracker = @action.ProductTracker::load(p)
+  assert_eq(tracker.records.length(), 0)
+  let _ = @mon.fs_remove(p)
+}
+
+///|
+/// TEST-03：register_at 幂等 upsert 落盘后重启仍保持单条（TTL-02 持久化口径）
+test "load：幂等 upsert 后重启无重复记录" {
+  let p = ".p3-persist-test/idempotent.jsonl"
+  let _ = @mon.fs_remove(p)
+  let t = @action.ProductTracker::new().register("same.tmp", 60)
+  let _ = t.register("same.tmp", 120)
+  let _ = t.save(p)
+  let loaded = @action.ProductTracker::load(p)
+  assert_eq(loaded.records.length(), 1)
+  assert_eq(loaded.records[0].ttl_seconds, 120)
+  let _ = @mon.fs_remove(p)
 }

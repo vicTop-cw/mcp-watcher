@@ -62,22 +62,98 @@ fn jstr_array(v : Json?) -> Array[String] {
 }
 
 ///|
-/// 解析条件规格
-fn parse_condition(v : Json?) -> ConditionSpec? {
+/// 解析条件规格（fail-closed）
+///
+/// C-01：未知字段 / 未知 kind 一律报 schema 错，杜绝「写错条件被静默忽略
+/// → 规则退化为对所有文件执行」的 fail-open 链。合法 kind 与
+/// `rule/condition.mbt` 的 compile_atom / compile_condition 保持单一真值。
+fn parse_condition(v : Json?) -> Result[ConditionSpec?, String] {
   match v {
+    // 兼容既有配置/schema 示例的 "condition": null（显式无条件，等价缺省）
+    Some(Json::Null) => Ok(None)
     Some(Object(m)) => {
+      // fail-closed：只允许 kind / expr
+      for key in m.keys() {
+        if key != "kind" && key != "expr" {
+          return Err("condition 含未知字段: " + key)
+        }
+      }
       let kind = match jstr(m.get("kind")) {
         Some(k) => k
-        None => ""
+        None => return Err("condition 缺少必填字段 kind")
+      }
+      if !is_known_condition_kind(kind) {
+        return Err(
+          "condition.kind 未知: '" +
+          kind +
+          "'（合法: size_gt / name_contains / all / any / not）",
+        )
       }
       let expr = match jstr(m.get("expr")) {
         Some(e) => e
         None => ""
       }
-      Some({ kind, expr, })
+      // 组合器的 expr 是子条件 JSON 串，递归校验其 kind——
+      // 否则 fail-open 链仍可从嵌套子条件进入。
+      if kind == "all" || kind == "any" || kind == "not" {
+        match validate_condition_expr(kind, expr) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
+      }
+      Ok(Some({ kind, expr, }))
     }
-    _ => None
+    Some(_) => return Err("condition 必须是 JSON 对象")
+    None => Ok(None)
   }
+}
+
+///|
+/// 递归校验组合条件 expr 中的子条件 kind。
+/// all/any：expr 为 JSON 数组；not：expr 为单个 JSON 对象。
+fn validate_condition_expr(
+  kind : String,
+  expr : String,
+) -> Result[Unit, String] {
+  let parsed = @json.parse(expr) catch {
+    _ => return Ok(()) // 非法 JSON 由 compile_condition 容错为空组合，不在此报错
+  }
+  let children : Array[Json] = match parsed {
+    Array(arr) if kind == "all" || kind == "any" => arr
+    Object(_) if kind == "not" => [parsed]
+    _ => return Ok(())
+  }
+  for child in children {
+    match child {
+      Object(cm) => {
+        let ck = match jstr(cm.get("kind")) {
+          Some(k) => k
+          None =>
+            return Err("组合条件 " + kind + " 的子条件缺少 kind")
+        }
+        if !is_known_condition_kind(ck) {
+          return Err(
+            "组合条件 " + kind + " 的子条件 kind 未知: '" + ck + "'",
+          )
+        }
+      }
+      _ =>
+        return Err(
+          "组合条件 " + kind + " 的子条件必须是 JSON 对象",
+        )
+    }
+  }
+  Ok(())
+}
+
+///|
+/// 条件 kind 白名单（与 rule/condition.mbt 的 compile_atom / compile_condition 同源）
+fn is_known_condition_kind(kind : String) -> Bool {
+  kind == "size_gt" ||
+  kind == "name_contains" ||
+  kind == "all" ||
+  kind == "any" ||
+  kind == "not"
 }
 
 ///|
@@ -258,6 +334,34 @@ fn lower_char(c : Char) -> Char {
 fn parse_action(v : Json) -> Result[ActionSpec, String] {
   match v {
     Object(m) => {
+      // fail-closed：未知字段一律报 schema 错（与 acceptance/guard 同款）。
+      // 合法字段覆盖全部 kind（command/internal/webhook/mcp_tool_call）。
+      for key in m.keys() {
+        let known = key == "kind" ||
+          key == "type" ||
+          key == "argv" ||
+          key == "cmd" ||
+          key == "target" ||
+          key == "body" ||
+          key == "ttl" ||
+          key == "ttl_path" ||
+          key == "cleanup" ||
+          key == "acceptance" ||
+          key == "op" ||
+          key == "message" ||
+          key == "url" ||
+          key == "method" ||
+          key == "headers" ||
+          key == "timeout_ms" ||
+          key == "server" ||
+          key == "args" ||
+          key == "server_args" ||
+          key == "transport" ||
+          key == "tool"
+        if !known {
+          return Err("动作含未知字段: " + key)
+        }
+      }
       let kind = match jstr(m.get("kind")) {
         Some(k) => k
         None =>
@@ -265,6 +369,20 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
             Some(t) => t
             None => return Err("动作缺少 kind/type")
           }
+      }
+      // CAP-02 + fail-closed：kind 全集白名单——配置期即拒绝未知 kind，
+      // 而不是留到运行时 run_action 分派才报错（早失败，可诊断）
+      if kind != "command" &&
+        kind != "mcp_tool_call" &&
+        kind != "webhook" &&
+        kind != "internal" &&
+        kind != "encrypt" &&
+        kind != "decrypt" {
+        return Err(
+          "动作 kind 未知: " +
+          kind +
+          "（合法值: command / mcp_tool_call / webhook / internal / encrypt / decrypt）",
+        )
       }
       let argv = match m.get("argv") {
         Some(Array(items)) => {
@@ -394,6 +512,23 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
       } else {
         None
       }
+      // TTL-01：产物显式路径（仅 command 动作；支持 §7 占位符）
+      let ttl_path : String? = match (kind, m.get("ttl_path")) {
+        ("command", Some(Json::String(s))) =>
+          if s != "" {
+            Some(s)
+          } else {
+            None
+          }
+        ("command", Some(_)) => return Err("ttl_path 必须是字符串")
+        (_, Some(_)) =>
+          return Err(
+            "ttl_path 字段仅 command 动作可用（当前 kind=" +
+            kind +
+            "）",
+          )
+        (_, None) => None
+      }
       let mut http_method = method_raw
       let mut target_final = target
       let mut transport_final : String? = None
@@ -465,6 +600,7 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
         mcp_args_json,
         server_args,
         transport: transport_final,
+        ttl_path,
       })
     }
     _ => Err("动作必须是 JSON 对象")
@@ -524,6 +660,22 @@ fn parse_guard(v : Json?) -> Result[GuardSpec?, String] {
 fn parse_rule(v : Json) -> Result[Rule, String] {
   match v {
     Object(m) => {
+      // fail-closed：未知字段一律报 schema 错（与 acceptance/guard 同款）。
+      // 拼错 condition → conditions 等曾静默忽略，导致过滤条件整体失效。
+      for key in m.keys() {
+        let known = key == "id" ||
+          key == "events" ||
+          key == "patterns" ||
+          key == "exclude" ||
+          key == "condition" ||
+          key == "actions" ||
+          key == "stop_after" ||
+          key == "priority" ||
+          key == "guard"
+        if !known {
+          return Err("规则含未知字段: " + key)
+        }
+      }
       let id = match jstr(m.get("id")) {
         Some(x) => x
         None => ""
@@ -569,7 +721,10 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
         }
       }
       let exclude = jstr_array(m.get("exclude"))
-      let condition = parse_condition(m.get("condition"))
+      let condition = match parse_condition(m.get("condition")) {
+        Ok(c) => c
+        Err(e) => return Err("规则 " + id + ": " + e)
+      }
       let actions : Array[ActionSpec] = []
       match m.get("actions") {
         Some(Array(items)) =>
@@ -944,9 +1099,12 @@ fn validate_config(cfg : Config) -> Result[Config, String] {
     errs.push("watch_dir 不能为空")
   }
 
-  // 至少一条规则
-  if cfg.rules.length() == 0 {
-    errs.push("至少需要一条规则")
+  // CAP-03：index-only 守护合法（rules 为空 + index.enabled=true = 纯索引
+  // 搜索守护）。仅当空规则且未启用索引时才拒绝——纯空配置无意义。
+  if cfg.rules.length() == 0 && !cfg.index.enabled {
+    errs.push(
+      "至少需要一条规则（或启用 index 段作为纯索引守护）",
+    )
   }
   // 每条规则字段完整性校验
   let ids : Map[String, Int32] = Map([], capacity=0)

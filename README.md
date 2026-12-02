@@ -148,11 +148,10 @@ moon build --target native cmd/main   # 只构建最终可执行文件；勿整�
 - `workbuddy/plan/rx-mbt-dependency.md` — 依赖决策
 - `workbuddy/plan/reuse-and-test-plan.md` — 复用与测试规划
 - `workbuddy/plan/vector-index-design.md` — 工作区元数据索引（FTS5）与向量召回扩展位设计
-- `PLAN-gates.md` — 双门禁（guard/acceptance）契约
-- `rx-mbt/PLAN-mcp-watcher-apis.md` — rx 增资计划
+- `fist-mbt/plans/PLAN-gates.md` — 双门禁（guard/acceptance）契约
 - `tests/harness/README.md` — 双进程集成测试物料
 - `fist-mbt/plans/2026-11-12-architecture-proposal.md` — 本项目架构提案（FIST）
-- `competition/项目申报书.md` — 项目申报材料（精简版，与仓库根目录同名文件一致；验收读数见本文"当前状态"及 `USAGE.md` §8）
+- `competition/项目申报书.md` — 入库的正式申报材料（权威版；验收读数见本文"当前状态"及 `USAGE.md` §8）
 
 ## 使用文档
 

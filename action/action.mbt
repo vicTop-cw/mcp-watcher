@@ -31,6 +31,17 @@ const EXEC_COMMAND_TIMEOUT_SECONDS = 60.0
 const RX_EXIT_ERROR_PREFIX = "执行失败: 退出码 "
 
 ///|
+/// DEPS-01 测试可见包装（锁定 rx 错误文本契约）
+pub fn rx_exit_error_prefix_for_test() -> String {
+  RX_EXIT_ERROR_PREFIX
+}
+
+///|
+pub fn rx_exit_stderr_sep_for_test() -> String {
+  RX_EXIT_STDERR_SEP
+}
+
+///|
 const RX_EXIT_STDERR_SEP = "；stderr: "
 
 ///|
@@ -519,6 +530,16 @@ pub fn ProductTracker::register_at(
   now_ns : Int64,
 ) -> ProductTracker {
   if ttl_seconds > 0 {
+    // TTL-02：按 path 幂等 upsert。去抖键修复后 create/modify 各自独立
+    // 投递，订阅 events=["create","modify"] 的 TTL 规则会对同一产物触发
+    // 两次登记——按 path 去重（保留最新 created_at_ns）避免 sweep 产出
+    // 两条 product.destroyed 而第二个回收桶不存在。
+    for i = 0; i < tracker.records.length(); i = i + 1 {
+      if tracker.records[i].path == path {
+        tracker.records[i] = { path, created_at_ns: now_ns, ttl_seconds, }
+        return tracker
+      }
+    }
     let record = ProductRecord::{ path, created_at_ns: now_ns, ttl_seconds, }
     tracker.records.push(record)
   }
@@ -846,6 +867,11 @@ pub fn ProductTracker::load(path : String) -> ProductTracker {
         let ttl = match m.get("ttl_seconds") {
           Some(@json.Json::Number(n, ..)) => n.to_int()
           _ => continue
+        }
+        // 与 register 口径一致：ttl<=0 不登记（负 ttl 行视为损坏数据跳过，
+        // 否则泄漏的登记行既不回收也不清扫，成为永久僵尸记录）
+        if ttl <= 0 {
+          continue
         }
         records.push(ProductRecord::{
           path: p,
@@ -1285,6 +1311,23 @@ pub fn run_action(
       }
     }
     "internal" => run_internal_action(registry, spec, ev, watch_dir)
+    // CAP-02：加密 / 解密作为可配置生命周期动作（target 占位符 + body 口令）
+    "encrypt" => {
+      let outcome = run_crypto_action(spec, ev, watch_dir, watch_id)
+      if outcome.ok {
+        Ok(outcome)
+      } else {
+        Err(outcome.stderr)
+      }
+    }
+    "decrypt" => {
+      let outcome = run_crypto_action(spec, ev, watch_dir, watch_id)
+      if outcome.ok {
+        Ok(outcome)
+      } else {
+        Err(outcome.stderr)
+      }
+    }
     other => Err("未知 action kind: " + other)
   }
 
@@ -1300,12 +1343,24 @@ pub fn run_action(
     match result {
       Ok(o) =>
         if o.accepted {
-          tracked.val = tracked.val.register_spec(ev.path, spec)
+          // TTL-01：登记路径优先 spec.ttl_path（§7 占位符展开），回退
+          // 触发事件路径 ev.path。修正「规则盯的是 .tmp 触发文件、产物
+          // 却是 report.md」场景下清扫错文件、真产物永不回收的语义错配。
+          let artifact = match spec.ttl_path {
+            Some(tpl) => {
+              let (rendered, _warnings) = render_placeholders(
+                tpl, ev, watch_dir, watch_id,
+              )
+              rendered
+            }
+            None => ev.path
+          }
+          tracked.val = tracked.val.register_spec(artifact, spec)
           publish_lifecycle(
             bus,
             events,
             @config.LifecycleEventType::Created,
-            ev.path,
+            artifact,
             "",
           )
         }

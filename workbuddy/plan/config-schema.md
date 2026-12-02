@@ -43,33 +43,38 @@
 取值：`"create"` / `"modify"` / `"delete"` / `"rename"` / `"attrib"` / `"*"`（全部）。
 `events` 数组可含多个值；命中任一即视为事件类型匹配。
 
-## 4. Condition 对象
+## 4. Condition 对象（fail-closed）
 
-`condition` 为对象，键即条件名，可含多个键（AND 关系）。
+> 本文件为历史 v1.0 草案；**现行权威契约见 `USAGE.md` §3.3 与 `config/loader.mbt`**。
+> 下表已按当前实现校正（2026-12-02）。
 
-| 条件键 | 类型 | 语义 |
-|--------|------|------|
-| `age_seconds` | `integer` | 文件年龄 > N 秒 |
-| `file_size_gt` | `integer` | 文件大小 > N 字节 |
-| `file_size_lt` | `integer` | 文件大小 < N 字节 |
-| `mime_contains` | `string` | MIME 类型包含子串 |
-| `not_modified_for` | `integer` | 连续 N 秒未修改（延迟清理常用） |
-| `custom_script` | `string` | 退出码 0 = 通过（逃生舱，EP-02） |
+`condition` 为**单数对象**（不是 `conditions` 数组），含 `kind` / `expr` 两字段。
 
-**校验规则**：条件键必须为上表之一；`age_seconds` / `file_size_*` / `not_modified_for` 须为非负整数；`custom_script` 须为可执行路径或命令。
+| 原子 kind | expr | 语义 |
+|-----------|------|------|
+| `name_contains` | string | 路径包含子串（可用） |
+| `size_gt` | integer 串 | 文件大小 > N；⚠️ 事件不携带 size，当前恒不匹配 |
+
+| 组合 kind | expr | 语义 |
+|-----------|------|------|
+| `all` | 子条件 JSON 数组串 | 全部子条件满足 |
+| `any` | 子条件 JSON 数组串 | 任一子条件满足 |
+| `not` | 单个子条件 JSON 对象串 | 取反 |
+
+**校验规则（fail-closed）**：未知字段（含复数 `conditions`）、未知 kind、缺 kind 一律报 schema 错，不静默忽略。早期草案列的 `age_seconds` / `file_size_gt` / `file_size_lt` / `mime_contains` / `not_modified_for` / `custom_script` **未实现**，写了会报错。
 
 ## 5. Action 对象
 
-`action` 为对象，必含 `type`；其余字段按 `type` 区分。
+`action` 为对象，必含 `kind`（`type` 仅作 v1.0 兼容别名，不推荐）；其余字段按 `kind` 区分。
 
-| `type` | 用途 | 关键字段 |
+| `kind` | 用途 | 关键字段 |
 |--------|------|----------|
-| `command` | 执行外部命令 | `cmd: string`（必）、`args: array<string>`、`cwd: string`、`env: object`、`timeout_ms: integer`、`on_error: "continue"\|"stop"`（默认 `stop`） |
+| `command` | 执行外部命令 | `argv: array<string>`（必，绝不走 shell；`argv[0]` 须在 `allowed_programs` 白名单内）、`ttl: integer`（到期自动回收秒数）、`cleanup: "trash"`、`acceptance: object`（验收门） |
 | `mcp_tool_call` | 调用 MCP 工具 | `server: string`、`tool: string`、`args: object`、`transport: "stdio"\|"sse"\|"http"`（默认 `stdio`）、`timeout_ms: integer` |
 | `webhook` | HTTP 通知 | `url: string`（必）、`method: "GET"\|"POST"`（默认 `POST`）、`headers: object`、`body: string`（支持变量占位符） |
 | `internal` | 内置动作 | `op: "reload_config"\|"pause_watch"\|"resume_watch"\|"log_event"`（必）、`message: string`（仅 `log_event` 用） |
 
-**校验规则**：`type` 必须为上表之一，或已在注册表注册（EP-01 自定义动作）；各 `type` 的必填字段缺失即报错；`on_error` 仅接受枚举值。
+**校验规则（fail-closed）**：`kind` 必须为上表之一；未知字段（action 层、rule 层、condition 层）一律报 schema 错；各 `kind` 的必填字段缺失即报错。
 
 ### 5.1 Acceptance 对象（v1.1，验收门，仅 `command` 有效）
 
@@ -150,9 +155,9 @@ guard 程序不在 `allowed_programs` → 加载期警告 + 运行期 ExecPolicy
       "id": "archive-stale-tmp",
       "events": ["modify", "create"],
       "patterns": ["**/*.tmp"],
-      "condition": { "not_modified_for": 30 },
+      "condition": { "kind": "name_contains", "expr": ".tmp" },
       "actions": [
-        { "type": "command", "cmd": "mv", "args": ["{file.path}", "archive/{file.name}"] }
+        { "kind": "command", "argv": ["mv", "{file.path}", "archive/{file.name}"] }
       ]
     }
   ]
@@ -173,8 +178,8 @@ guard 程序不在 `allowed_programs` → 加载期警告 + 运行期 ExecPolicy
       "patterns": [".env", "config.json"],
       "condition": { "custom_script": "./check_password.sh {file.path}" },
       "actions": [
-        { "type": "command", "cmd": "age", "args": ["--encrypt", "-o", "{file.path}.age", "{file.path}"] },
-        { "type": "internal", "op": "log_event", "message": "encrypted secret: {file.path}" }
+        { "kind": "command", "argv": ["age", "--encrypt", "-o", "{file.path}.age", "{file.path}"] },
+        { "kind": "internal", "op": "log_event", "message": "encrypted secret: {file.path}" }
       ]
     }
   ]
@@ -193,7 +198,7 @@ guard 程序不在 `allowed_programs` → 加载期警告 + 运行期 ExecPolicy
       "id": "reload-on-config-change",
       "events": ["modify"],
       "patterns": [".mcp-watch.json"],
-      "actions": [ { "type": "internal", "op": "reload_config" } ]
+      "actions": [ { "kind": "internal", "op": "reload_config" } ]
     }
   ]
 }
@@ -212,7 +217,7 @@ guard 程序不在 `allowed_programs` → 加载期警告 + 运行期 ExecPolicy
       "events": ["create"],
       "patterns": ["**/*.log"],
       "actions": [
-        { "type": "command", "cmd": "rm", "args": ["{file.path}"], "on_error": "continue" }
+        { "kind": "command", "argv": ["rm", "{file.path}"] }
       ],
       "simulate": true
     }

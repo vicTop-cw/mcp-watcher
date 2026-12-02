@@ -100,12 +100,16 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
   // ⚠️ @env.args() 的布局随目标不同：native 的 args[0] 是**可执行文件路径**，
   // 子命令在 args[1]；js 的 args 是完整 process.argv（[node, 脚本, 子命令, ...]），
   // 子命令在 args[2]。兼容三种布局：扫描「首个已知子命令」，其后全部按旗标解析。
+  // CODE-02：扫描限定在**前 3 个 token**——旧实现扫描整个 argv，旗标值恰好
+  // 等于子命令名（如 `--rules run`、路径含独立 token "search"）会把该值
+  // 误判为命令。子命令只可能出现在 args[0..2] 布局位。
   let known : Array[String] = [
     "validate", "run", "status", "stop", "start", "reload", "search", "help",
   ]
   let start = Ref::Ref(-1)
   let mut cmd = "help"
-  for i0 in 0..<argv.length() {
+  let scan_upto = if argv.length() < 3 { argv.length() } else { 3 }
+  for i0 in 0..<scan_upto {
     if known.contains(argv[i0]) {
       start.val = i0
       cmd = argv[i0]
@@ -261,6 +265,17 @@ const RELOAD_WINDOW_MIN_MS : Int64 = 300L
 const CLOCK_DRIVE_INTERVAL_MS : Int64 = 100L
 
 ///|
+/// 日志落盘 / 内存轮转周期（毫秒；OBS-01：run_daemon 的 log/records 累加器
+/// 此前只有写入无轮转，长驻守护随事件数线性吃内存直至 OOM；日志配置对
+/// 守护实际无效。5s 周期把累积记录追加到 JSONL 并清空内存有界）。
+const LOG_FLUSH_INTERVAL_MS : Int64 = 5000L
+
+///|
+/// 日志内存轮转硬上限（落盘失败时的兜底：超过即丢弃最旧，
+/// 防止磁盘故障场景下内存无界增长）。
+const LOG_BUFFER_CAP : Int32 = 1000
+
+///|
 /// 命令行「未覆盖」哨兵（-1 = 使用配置值 / 缺省值，而非 0）
 const NO_OVERRIDE : Int64 = -1L
 
@@ -401,24 +416,16 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   @rx.install_real_clock()
   // 守护进程自注册 pidfile：start 依赖它确认拉起结果，stop/status 依赖它
   // 判断进程真实存活（此前用时间戳占位，导致 stop 无法工作）。
+  // OPS-04：**写入时机推迟到 watch 订阅挂载后**——此前在 run_daemon 开头即写，
+  // 而 index 全量 walk（最长 30 分钟）发生在写 pidfile 之后、watch 挂载之前，
+  // start 父进程等到 pidfile 即报"启动成功"，监控实际尚未挂接（窗口期事件
+  // 全部丢失）。就绪语义 = watch 订阅已挂载（见 spawn_watch_task_multi 下方
+  // 的 OPS-04 注册块）。定义提前：cleanup_self_state 全程可见。
   let self_pid = current_pid()
   let self_pidfile = if cfg.watch_dir == "" {
     ""
   } else {
     pidfile_path(cfg.watch_dir)
-  }
-  if self_pidfile != "" {
-    match write_file(self_pidfile, pidfile_content(cfg.watch_id, self_pid)) {
-      Ok(_) =>
-        println(
-          "  pidfile  ：" +
-          self_pidfile +
-          "（pid=" +
-          self_pid.to_string() +
-          "）",
-        )
-      Err(e) => println("  ⚠ pidfile 写入失败：" + e)
-    }
   }
   let bus : @rx.EventBus[@watch.FsEvent] = @rx.EventBus::new()
   let log : Ref[Array[String]] = Ref::Ref([])
@@ -436,6 +443,17 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   let reg = @scheduler.build_internal_registry(state)
   // EP-02b：已挂账 id 集——热重载增量重挂的差集依据
   let attached_ids : Ref[Array[String]] = Ref::Ref([])
+  // ARCH-05：订阅句柄账本（id → bus 订阅 ids / interval 订阅）+ 已挂 events
+  // 快照（热重载时据此 diff：events 变更 → 注销重挂；移除 → 注销）
+  let subscription_ids : Ref[Map[String, Array[Int32]]] = Ref::Ref(
+    Map([], capacity=0),
+  )
+  let interval_subs : Ref[Map[String, Array[@rx.Subscription]]] = Ref::Ref(
+    Map([], capacity=0),
+  )
+  let attached_events : Ref[Map[String, Array[String]]] = Ref::Ref(
+    Map([], capacity=0),
+  )
   // P3：产物生命周期——独立事件总线 + TTL 追踪表（JSONL 持久化，重启不丢）。
   // 规则动作成功后由 run_action 登记 TTL 并发 product.created；清扫任务按
   // 真实时间周期扫到期产物并移入回收站，发 product.destroyed。
@@ -454,6 +472,17 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   ) {
     persist_tracker_if_changed(tracker_ref, last_tracker_text, tracker_path)
   })
+  // CAP-01：验收失败产物（product.invalid）接回收流。订阅回调只入队
+  // （Bus 回调是同步上下文，trash 的 fs FFI 是 async），实际回收在清扫
+  // 任务每轮处理——延迟上限 = 一个清扫周期（TTL_SWEEP_INTERVAL_MS），
+  // 换取协作式调度安全。坏产物不进 TTL 追踪（无需等期），直接物理回收；
+  // trash 失败打可诊断日志留账，不静默。
+  let invalid_queue : Ref[Array[String]] = Ref::Ref([])
+  let _ = lifecycle_bus.subscribe("product.invalid", fn(
+    trigger : @rx.TriggerEvent[@action.LifecycleEvent],
+  ) {
+    invalid_queue.val.push(trigger.payload.path)
+  })
   let n = @scheduler.attach_rules(
     cfg.rules,
     bus,
@@ -466,10 +495,16 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
     registry=reg,
     rules_ref=Some(rules_ref),
     attached_ids=Some(attached_ids),
+    subscription_ids=Some(subscription_ids),
+    interval_subs=Some(interval_subs),
     tracked=tracker_ref,
     lifecycle_bus=Some(lifecycle_bus),
     lifecycle_events~,
   )
+  // ARCH-05：首次挂订后记录每规则的 events 快照（热重载 diff 依据）
+  for r in cfg.rules {
+    attached_events.val.set(r.id, @scheduler.event_names_of(r))
+  }
   println("  已注册订阅：" + n.to_string())
 
   // EP-01d：rules_file 变更 → 防抖 → internal reload_config 热重载。
@@ -480,13 +515,64 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   } else {
     RELOAD_WINDOW_MIN_MS
   }
-  // EP-02b：热切换成功后对新增 id 增量重挂订阅（免重启生效）——复用
-  // attach_rules 全机制（event_names_of / interval 触发源 / 记账）；
-  // 既有 id 的修改由 live 分派覆盖、移除由 no-op 覆盖，均无需重挂
+  // EP-02b + ARCH-05：热切换成功后完整 diff 重挂——
+  //   移除的 id     → unregister bus 订阅 + dispose interval 订阅 + 清账
+  //   events 变更   → 同上注销旧形状后按新 events 重挂（旧实现静默失灵：
+  //                   events 从 create 改 modify 时旧订阅仍在、新订阅从未挂）
+  //   新增的 id     → attach 新订阅（既有行为）
+  // 既有 id 的 condition/actions 修改由 live 分派覆盖，无需重挂
   let reattach = fn(new_rules : Array[@config.Rule]) -> Unit {
+    let new_ids : Array[String] = []
+    for r in new_rules {
+      new_ids.push(r.id)
+    }
+    // ① 移除 + events 变更的 id：注销旧订阅、清账
+    let stale : Array[String] = []
+    for id in attached_ids.val {
+      let removed = !new_ids.contains(id)
+      let reshaped = match
+        (
+          attached_events.val.get(id),
+          new_rules.iter().find_first(fn(r : @config.Rule) { r.id == id }),
+        ) {
+        _ if removed => false
+        (Some(old_ev), Some(r)) => {
+          let new_ev = @scheduler.event_names_of(r)
+          // 集合比较（顺序无关）：长度不同或任一旧事件不在新集中即视为变更
+          old_ev.length() != new_ev.length() ||
+          old_ev.iter().any(fn(e : String) { !new_ev.contains(e) })
+        }
+        _ => false
+      }
+      if removed || reshaped {
+        stale.push(id)
+        match subscription_ids.val.get(id) {
+          Some(ids) =>
+            for sid in ids {
+              let _ = bus.registry.unregister(sid)
+            }
+          None => ()
+        }
+        match interval_subs.val.get(id) {
+          Some(subs) =>
+            for s in subs {
+              s.dispose()
+            }
+          None => ()
+        }
+        subscription_ids.val.set(id, [])
+        interval_subs.val.set(id, [])
+      }
+    }
+    for id in stale {
+      let keep = attached_ids.val.filter(fn(x : String) { x != id })
+      attached_ids.val = keep
+      let _ = attached_events.val.remove(id)
+    }
+    // ② 新增 / events 变更的规则：按新形状挂订
     let fresh : Array[@config.Rule] = []
     for r in new_rules {
-      if !attached_ids.val.contains(r.id) {
+      if !attached_ids.val.contains(r.id) || stale.contains(r.id) {
         fresh.push(r)
       }
     }
@@ -503,12 +589,17 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         registry=reg,
         rules_ref=Some(rules_ref),
         attached_ids=Some(attached_ids),
+        subscription_ids=Some(subscription_ids),
+        interval_subs=Some(interval_subs),
         tracked=tracker_ref,
         lifecycle_bus=Some(lifecycle_bus),
         lifecycle_events~,
       )
+      for r in fresh {
+        attached_events.val.set(r.id, @scheduler.event_names_of(r))
+      }
       println(
-        "[reload] 新增规则订阅：" +
+        "[reload] 重挂规则订阅：" +
         fresh.length().to_string() +
         " 条（免重启生效）",
       )
@@ -646,6 +737,23 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         },
       )
     })
+    // OPS-04：pidfile 就绪注册——watch 订阅已挂载（上面的 spawn 已入队），
+    // 此刻写 pidfile，start 父进程等到的"启动成功"才与真实监控能力对齐。
+    // 全量 walk（index.open_index，最长 30 分钟）在此之前发生：窗口期事件
+    // 丢失问题随注册后移而消除（walk 期间 pidfile 不存在，start 会继续等）。
+    if self_pidfile != "" {
+      match write_file(self_pidfile, pidfile_content(cfg.watch_id, self_pid)) {
+        Ok(_) =>
+          println(
+            "  pidfile  ：" +
+            self_pidfile +
+            "（pid=" +
+            self_pid.to_string() +
+            "）",
+          )
+        Err(e) => println("  ⚠ pidfile 写入失败：" + e)
+      }
+    }
     // P3：TTL 到期清扫任务——按真实时间周期扫追踪表，把到期产物移入
     // `<watch_dir>/.mcp-watcher-trash/<纳秒桶>/`（可恢复）。Ref 原地清扫：
     // 失败留账下轮重试、源已不在按 already-gone 幂等收口、count 为
@@ -666,7 +774,57 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
             " 个产物已回收",
           )
         }
+        // CAP-01：处理验收失败产物队列（product.invalid → trash → destroyed）
+        for bad_path in invalid_queue.val {
+          match @action.trash_file_typed(bad_path, cfg.watch_dir) {
+            Ok(bucket_rel) => {
+              println(
+                "  [invalid] 验收失败产物已回收: " +
+                bad_path +
+                " -> " +
+                bucket_rel,
+              )
+              let destroyed = @action.LifecycleEvent::new_with_message(
+                @config.LifecycleEventType::Destroyed,
+                bad_path,
+                "acceptance 失败自动回收 -> " + bucket_rel,
+              )
+              lifecycle_events.val.push(destroyed)
+              let _ = lifecycle_bus.publish("product.destroyed", destroyed)
+            }
+            Err(@action.TrashError::NotFound) =>
+              // 事件入队到处理间已被移走——幂等收口
+              println(
+                "  [invalid] 产物已不存在（幂等收口）: " + bad_path,
+              )
+            Err(@action.TrashError::Failed(e)) =>
+              println(
+                "  [invalid] ⚠ 回收失败留账: " + bad_path + " err=" + e,
+              )
+          }
+        }
+        invalid_queue.val = []
         persist_tracker_if_changed(tracker_ref, last_tracker_text, tracker_path)
+      }
+    })
+    // OBS-01：日志落盘 + 内存轮转任务——把 log/records 累加器周期刷盘并清空。
+    // 修复前：轮转只在全仓无调用点的死代码 run_scheduler 里，生产 daemon
+    // 的 log/records 只增不清，长驻进程最终 OOM；logging.enabled 对守护无效。
+    let log_path = daemon_log_path(cfg, cfg.watch_dir)
+    let _ = group.spawn(async fn() -> Unit {
+      for ;; {
+        @async.sleep(LOG_FLUSH_INTERVAL_MS.to_int())
+        let n = log.val.length() + records.val.length()
+        if n > LOG_BUFFER_CAP {
+          println(
+            "  ⚠ 日志缓冲区 " +
+            n.to_string() +
+            " 条超过硬上限 " +
+            LOG_BUFFER_CAP.to_string() +
+            "，本轮强制落盘并清空",
+          )
+        }
+        let _ = flush_daemon_logs(log_path, cfg.logging.enabled, log, records)
       }
     })
     // 等待任务完成（stop-after 触发时，watch 任务会自然结束）
@@ -769,16 +927,101 @@ pub fn write_file(path : String, content : String) -> Result[Unit, String] {
 }
 
 ///|
-/// 追加文件（读-改-写实现真追加）
+/// 追加文件（native 走 C FFI O_APPEND 真追加；失败读-改-写兜底）
 ///
-/// rx 的 @mon 包只提供 fs_write_atomic（覆盖写），没有 append API。
-/// 这里先读回现有内容再拼接写回，保证 JSONL 多条结果不会互相覆盖。
+/// CODE-01：test-mode 每条 ExecRecord 调一次追加，读-改-写实现累计写
+/// O(N²) 字节（stop-after 2000 时明显劣化）。走 win_sys.c 的
+/// mw_append_file（fopen "ab"），FFI 失败再退回读-改-写兜底。
 pub fn append_file(path : String, content : String) -> Unit {
-  let old = match @mon.fs_read_text(path) {
+  if mw_append_file(@utf8.encode(path), @utf8.encode(content)) == 1 {
+    return
+  }
+  let old : String = match @mon.fs_read_text(path) {
     Ok(s) => s
     Err(_) => ""
   }
   let _ = @mon.fs_write_atomic(path, old + content)
+}
+
+///|
+/// CODE-01：O_APPEND 真追加 C FFI（win_sys.c；成功返回 1）
+#borrow(path, content)
+extern "C" fn mw_append_file(path : Bytes, content : Bytes) -> Int32 = "mw_append_file"
+
+///|
+/// OPS-09：日志轮转阈值（字符数；约 4MB）。超过则改名 .1 并新建空日志。
+const LOG_ROTATE_CHARS : Int32 = 4_000_000
+
+///|
+/// OPS-09：若日志文件超过阈值，把当前内容搬到 `<path>.1` 并清空原文件。
+/// 失败时静默保留（日志轮转不得阻断守护启动）。
+fn rotate_log_if_needed(path : String) -> Unit {
+  match @mon.fs_read_text(path) {
+    Ok(text) =>
+      if text.length() > LOG_ROTATE_CHARS {
+        let _ = @mon.fs_write_atomic(path + ".1", text)
+        let _ = @mon.fs_write_atomic(path, "")
+      }
+    Err(_) => ()
+  }
+}
+
+///|
+/// OBS-01：守护日志落盘路径。配置 `logging.log_dir` 为空时用 watch_dir；
+/// 文件名为 `mcp-watcher.log`（与 stdout 的 `.mcp-watch.log` 区分）。
+pub fn daemon_log_path(cfg : @config.Config, watch_dir : String) -> String {
+  let dir = if cfg.logging.log_dir == "" {
+    watch_dir
+  } else {
+    cfg.logging.log_dir
+  }
+  let name = if cfg.logging.log_file == "" {
+    "mcp-watcher.log"
+  } else {
+    cfg.logging.log_file
+  }
+  if dir.has_suffix("/") || dir.has_suffix("\\") {
+    dir + name
+  } else {
+    dir + "/" + name
+  }
+}
+
+///|
+/// OBS-01：把内存中的规则触发日志与执行记录批量刷盘（一次 append）。
+/// 返回清空后的记录数。日志关闭时仅清空内存（不写盘）。
+pub fn flush_daemon_logs(
+  path : String,
+  enabled : Bool,
+  log : Ref[Array[String]],
+  records : Ref[Array[@scheduler.ExecRecord]],
+) -> Int32 {
+  let messages = log.val
+  let execs = records.val
+  let count = messages.length() + execs.length()
+  if count == 0 {
+    return 0
+  }
+  if enabled {
+    let mut text = ""
+    for msg in messages {
+      let obj = @json.Json::object({
+        "kind": @json.Json::string("message"),
+        "message": @json.Json::string(msg),
+        "ts": @json.Json::number(@rx.real_now().to_double()),
+      })
+      text = text + @json.Json::stringify(obj) + "\n"
+    }
+    for r in execs {
+      text = text + result_json_from_record(r)
+    }
+    append_file(path, text)
+  }
+  // 落盘后（或日志关闭时）清空内存，防止长驻进程无界增长
+  // （LOG_BUFFER_CAP 作为观测阈值：超限时打一条告警，但不影响清空）
+  log.val = []
+  records.val = []
+  count
 }
 
 ///|
@@ -807,6 +1050,9 @@ extern "C" fn mw_pid_alive_impl(pid : Int32) -> Int32 = "mw_pid_alive"
 extern "C" fn mw_pid_kill_impl(pid : Int32) -> Int32 = "mw_pid_kill"
 
 ///|
+extern "C" fn mw_pid_image_path_bytes(pid : Int32) -> Bytes = "mw_pid_image_path"
+
+///|
 /// 当前可执行文件绝对路径（UTF-8）
 pub fn current_exe_path() -> String {
   @utf8.decode_lossy(mw_exe_path_bytes())
@@ -822,6 +1068,43 @@ pub fn current_pid() -> Int32 {
 /// PID 是否存活
 pub fn pid_alive(pid : Int32) -> Bool {
   pid > 0 && mw_pid_alive_impl(pid) == 1
+}
+
+///|
+/// OPS-02：PID 是否归属本项目的守护进程（镜像路径 == 当前 exe）。
+/// PID 复用后，无关进程占用旧 PID 时返回 false——start 据此拒绝误判
+/// 「已在运行」，stop 据此拒绝误杀无关进程（破坏性风险）。
+/// Windows 路径大小写不敏感，比较前统一小写。
+pub fn pid_is_own_watcher(pid : Int32) -> Bool {
+  if !pid_alive(pid) {
+    return false
+  }
+  let image = @utf8.decode_lossy(mw_pid_image_path_bytes(pid))
+  let exe = current_exe_path()
+  if image == "" || exe == "" {
+    // 读不到镜像路径 → fail-closed，拒绝视为本守护
+    return false
+  }
+  normalize_path_lower(image) == normalize_path_lower(exe)
+}
+
+///|
+/// 路径规范化：统一分隔符 + 小写（Windows 路径比较用）
+fn normalize_path_lower(p : String) -> String {
+  let mut out = ""
+  for ch in p {
+    if ch == '\\' {
+      out = out + "/"
+    } else if ch >= 'A' && ch <= 'Z' {
+      match (ch.to_int() + 32).to_char() {
+        Some(lower) => out = out + lower.to_string()
+        None => out = out + ch.to_string()
+      }
+    } else {
+      out = out + ch.to_string()
+    }
+  }
+  out
 }
 
 ///|
@@ -1017,7 +1300,8 @@ async fn cmd_start(args : CliArgs) -> Int32 {
               Ok(content) =>
                 match parse_pidfile(content) {
                   Ok(info) =>
-                    if pid_alive(info.pid) {
+                    if pid_is_own_watcher(info.pid) &&
+                      info.watch_id == cfg.watch_id {
                       println(
                         "✗ 守护进程已在运行（watch_id=" +
                         info.watch_id +
@@ -1031,9 +1315,9 @@ async fn cmd_start(args : CliArgs) -> Int32 {
                       return EXIT_FAILURE
                     } else {
                       println(
-                        "⚠ 检测到陈旧 pidfile（pid=" +
+                        "⚠ 检测到陈旧/不归属本守护的 pidfile（pid=" +
                         info.pid.to_string() +
-                        " 已不存在），清理后重新启动",
+                        "），清理后重新启动",
                       )
                       remove_file_quiet(pidfile)
                     }
@@ -1068,6 +1352,11 @@ async fn cmd_start(args : CliArgs) -> Int32 {
           // 句柄（否则 `start` 在管道/重定向场景下会阻塞到父 shell 超时）
           let out_log = watch_dir + "/.mcp-watch.log"
           let err_log = watch_dir + "/.mcp-watch.err.log"
+          // OPS-09：启动前轮转 stdout 日志——append=true 无限追加会导致
+          // 长驻守护磁盘耗尽；超过阈值时把当前日志改名 .1（保留一份历史），
+          // 新进程从空文件开始。
+          rotate_log_if_needed(out_log)
+          rotate_log_if_needed(err_log)
           let child_out = @process.redirect_to_file(out_log, append=true)
           let child_err = @process.redirect_to_file(err_log, append=true)
           let child_pid = @process.spawn_orphan(
@@ -1094,6 +1383,31 @@ async fn cmd_start(args : CliArgs) -> Int32 {
           }
           match registered {
             Some(info) => {
+              // OPS-07：核对登记的 pid/watch_id 与本次 spawn 的一致——
+              // 5 秒等待窗口内若 pidfile 被并发 start 覆盖（check-then-act
+              // 竞态），登记的可能不是本进程派生的守护
+              if info.pid != child_pid {
+                println(
+                  "✗ 登记不匹配：pidfile pid=" +
+                  info.pid.to_string() +
+                  " ≠ 派生子进程 pid=" +
+                  child_pid.to_string() +
+                  "（疑似并发 start 竞态）",
+                )
+                println(
+                  "  本次不重复启动；请用 status 核对实际守护归属",
+                )
+                return EXIT_FAILURE
+              }
+              if info.watch_id != cfg.watch_id {
+                println(
+                  "✗ 登记不匹配：pidfile watch_id=" +
+                  info.watch_id +
+                  " ≠ 本次 watch_id=" +
+                  cfg.watch_id,
+                )
+                return EXIT_FAILURE
+              }
               println("✓ 守护进程启动成功")
               println("  watch_id：" + info.watch_id)
               println("  pid：" + info.pid.to_string())
@@ -1221,6 +1535,58 @@ fn cmd_status(args : CliArgs) -> Unit {
       )
     }
   }
+  // OPS-08：健康探针——status 不再只看 pid 存活。展示可观测性基线：
+  // ① 规则执行日志落盘路径与存在性（OBS-01 后 daemon 每 5s 刷盘）；
+  // ② TTL 追踪表行数（有登记但未清扫时会持续增长）；
+  // ③ stdout 日志大小线索。进程存活但日志长期不动 = 实质失效。
+  println("")
+  println("  健康探针：")
+  let log_path = match cfg {
+    None => watch_dir + "/mcp-watcher.log"
+    Some(c) => daemon_log_path(c, watch_dir)
+  }
+  println("    执行日志：" + log_path)
+  if file_exists(log_path) {
+    match read_file(log_path) {
+      Ok(text) =>
+        println(
+          "      已落盘 " +
+          count_nonempty_lines(text).to_string() +
+          " 条记录",
+        )
+      Err(e) => println("      读取失败：" + e)
+    }
+  } else {
+    println(
+      "      ⚠ 日志文件不存在（守护可能未产生执行记录）",
+    )
+  }
+  let tracker_path = tracker_file_path(watch_dir)
+  if file_exists(tracker_path) {
+    match read_file(tracker_path) {
+      Ok(text) =>
+        println(
+          "    TTL 追踪表：" +
+          count_nonempty_lines(text).to_string() +
+          " 条待回收登记",
+        )
+      Err(e) => println("    TTL 追踪表读取失败：" + e)
+    }
+  } else {
+    println("    TTL 追踪表：空（无待回收登记）")
+  }
+}
+
+///|
+/// OPS-08：统计非空行数（日志 / JSONL 追踪表的记录数）
+fn count_nonempty_lines(text : String) -> Int32 {
+  let mut n = 0
+  for line in text.split("\n") {
+    if !line.is_empty() {
+      n = n + 1
+    }
+  }
+  n
 }
 
 ///|
@@ -1263,6 +1629,19 @@ async fn cmd_stop(args : CliArgs) -> Unit {
               " 已不存在，清理陈旧 pidfile",
             )
             remove_file_quiet(pidfile)
+            return
+          }
+          // OPS-02：kill 前校验目标进程身份（镜像路径必须与本 exe 一致），
+          // 防 Windows PID 复用后误杀无关进程（破坏性风险）
+          if !pid_is_own_watcher(info.pid) {
+            println(
+              "✗ 拒绝终止：pid=" +
+              info.pid.to_string() +
+              " 不是本守护进程（镜像路径不匹配，疑似 PID 复用）",
+            )
+            println(
+              "  已保留 pidfile 供人工核查；如确认无误请手动删除",
+            )
             return
           }
           let killed = pid_kill(info.pid)

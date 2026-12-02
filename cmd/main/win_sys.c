@@ -60,6 +60,59 @@ int32_t mw_pid_alive(int32_t pid) {
     return w == WAIT_TIMEOUT ? 1 : 0;
 }
 
+// OPS-02：读取指定 PID 的进程镜像路径（UTF-8）。
+// 用于守护身份校验——PID 被复用时，若镜像路径 != 当前 exe，则不得视为
+// 本项目的守护（否则 start 永久拒绝拉起、stop 误杀无关进程）。
+// 读不到 / 无权限时返回空串（调用方据此拒绝操作，fail-closed）。
+moonbit_bytes_t mw_pid_image_path(int32_t pid) {
+    if (pid <= 0) {
+        return utf8_to_bytes("", 0);
+    }
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (h == NULL) {
+        return utf8_to_bytes("", 0);
+    }
+    wchar_t wbuf[MAX_PATH * 2];
+    DWORD len = (DWORD)(sizeof(wbuf) / sizeof(wchar_t));
+    BOOL ok = QueryFullProcessImageNameW(h, 0, wbuf, &len);
+    CloseHandle(h);
+    if (!ok || len == 0) {
+        return utf8_to_bytes("", 0);
+    }
+    char ubuf[MAX_PATH * 8];
+    int m = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)len, ubuf, (int)sizeof(ubuf), NULL, NULL);
+    if (m <= 0) {
+        return utf8_to_bytes("", 0);
+    }
+    return utf8_to_bytes(ubuf, (int32_t)m);
+}
+
+// ---------------------------------------------------------------------------
+// CODE-01：真 O_APPEND 追加写（test-mode results.jsonl 每条一次追加，
+// 原读-改-写实现累计 O(N²) 字节；fopen "ab" 直写消除平方放大）
+// 按 RX-MBT fs stub 同款模式：moonbit_bytes_t + Moonbit_array_length，
+// borrow 语义下 bytes 在调用期间有效，C 侧不持有引用。
+// 成功返回 1，失败 0。
+int32_t mw_append_file(moonbit_bytes_t path, moonbit_bytes_t content) {
+  if (!path || !content) return 0;
+  int32_t path_len = Moonbit_array_length(path);
+  int32_t content_len = Moonbit_array_length(content);
+  if (path_len <= 0 || content_len < 0) return 0;
+  char path_buf[1024];
+  if (path_len >= 1000) return 0;
+  memcpy(path_buf, (const char *)path, (size_t)path_len);
+  path_buf[path_len] = '\0';
+  FILE *f = fopen(path_buf, "ab");
+  if (!f) return 0;
+  size_t n = (size_t)content_len;
+  if (n > 0 && fwrite((const void *)content, 1, n, f) != n) {
+    fclose(f);
+    return 0;
+  }
+  fclose(f);
+  return 1;
+}
+
 // 终止 PID（成功返回 1，失败 0）
 int32_t mw_pid_kill(int32_t pid) {
     if (pid <= 0) {

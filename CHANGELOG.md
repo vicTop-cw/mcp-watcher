@@ -2,6 +2,42 @@
 
 版本约定：`moon.mod` / `util/version.mbt`（`APP_VERSION`）/ 本文件三处同步。
 
+## v0.2.6 — 2026-12-01（TTL 到期自动回收全链路贯通）
+
+### Fixed
+
+- **TTL 时间口径**：`now_ns()` 单源（`@rx.real_now()` 毫秒 × 1e6 具名常量），
+  追踪表纳秒以十进制字符串无损序列化（Double 精度防截断），`load` 兼容旧
+  Number 格式；调用 `register_at` 显式时刻登记。
+- **去抖吞 create**：native watch 去抖键由 path 单键改为 `(path, event_type)`
+  复合键——同 path 的 `create→modify` 连发不再互相覆盖，规则按
+  `events=["create"]` 订阅时不再整类失明。
+- **兄弟任务饿死**：watch 循环空闲等待由 `mw_watch_wait`（C FFI 内核阻塞）
+  改 `@async.sleep` 协作式让出——TTL 清扫 / 时钟驱动 / 热重载定时器不再被
+  饿死（修复前 e2e 实测 45s 清扫零轮次）。
+- **daemon 日志不可见**：`mw_stdout_unbuffered()` 在 main 入口最早处调用
+  （`setvbuf(stdout, NULL, _IONBF, 0)`），孤儿进程日志重定向后实时落盘，
+  生命周期事件可作 e2e 断言证据源。
+- **失败留账 / 幂等 / 并发**：`sweep_expired_to_trash_inplace` 原地 remove、
+  失败留账重试、NotFound 幂等、count 语义「不再需要追踪数」；
+  `trash_file_typed` 桶路径单一数据源；登记即落盘。
+
+### Added
+
+- `tests/harness/ttl_lifecycle/run.py`：TTL 生命周期双进程 e2e——两级规则链
+  R1 真实执行 python 生成产物 → R2 登记 TTL(2s) → 真实时间清扫物理回收 →
+  追踪表移除 → 回收桶整体还原。全程真实时钟，无虚拟时间注入。
+- `action/p3_ttl_test.mbt` / `p3_lifecycle_native_test.mbt` /
+  `p3_persist_native_test.mbt`：真实计时 + 位级持久化往返测试。
+
+### Verified（2026-12-01 实测，提交 932ab2d / 116444e）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标全 0 errors / 0 warnings。
+- `moon test --target native/js/wasm`：**344 / 234 / 227 例，failed 0**。
+- e2e：basic / deny / multi-root / ttl_lifecycle 四场景 `RESULT: PASS`
+  （ttl_lifecycle 真实时钟 8.0s 观测 product.destroyed，二连稳定）。
+- 完整佐证：`reports/2026-12-01-mvp-remediation/`。
+
 ## v0.2.5 — 2026-11-27（MoonBit 1.0rc 工具链适配发布）
 
 ### Changed

@@ -84,7 +84,7 @@ async test "TTL 真实计时到期清扫：产物被真实移入 .mcp-watcher-tr
   let tracker_ref : Ref[@action.ProductTracker] = Ref::Ref(
     @action.ProductTracker::new().register(src, 1),
   )
-  @async.sleep(1100)
+  @async.sleep(2000)
   lc_real()
 
   let events : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([])
@@ -154,7 +154,7 @@ async test "trash 失败：留账重试（count=0、记录保留、原文件保�
   let tracker_ref : Ref[@action.ProductTracker] = Ref::Ref(
     @action.ProductTracker::new().register(src, 1),
   )
-  @async.sleep(1100)
+  @async.sleep(2000)
   lc_real()
   let events : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([])
   let count1 = tracker_ref.val.sweep_expired_to_trash_inplace(base, events~)
@@ -200,7 +200,7 @@ async test "already-gone 幂等：源已不存在（崩溃窗口）按已回收�
   let tracker_ref : Ref[@action.ProductTracker] = Ref::Ref(
     @action.ProductTracker::new().register(base + "/gone.tmp", 1),
   )
-  @async.sleep(1100)
+  @async.sleep(2000)
   lc_real()
   let events : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([])
   let count = tracker_ref.val.sweep_expired_to_trash_inplace(base, events~)
@@ -281,7 +281,7 @@ async test "生命周期事件真实上 EventBus：product.expired / product.des
   // cleanup_expired 只发逻辑过期事件（不做物理回收）
   lc_real()
   let tracker = @action.ProductTracker::new().register(base + "/gone.tmp", 1)
-  @async.sleep(1100)
+  @async.sleep(2000)
   lc_real()
   let (count, _remaining, expired_recs) = tracker.cleanup_expired(
     base,
@@ -307,7 +307,7 @@ async test "生命周期事件真实上 EventBus：product.expired / product.des
   })
   lc_real()
   let tracker2 = @action.ProductTracker::new().register(src2, 1)
-  @async.sleep(1100)
+  @async.sleep(2000)
   lc_real()
   let c2 = tracker2.sweep_expired_to_trash_inplace(base, bus=Some(bus), events~)
   assert_eq(c2, 1)

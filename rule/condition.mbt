@@ -65,11 +65,13 @@ fn compile_atom(
     } else if c.kind == "name_contains" {
       fe.path.contains(c.expr)
     } else if c.kind == "" {
-      // 空条件（缺 kind）视为恒真，与 matcher.condition_eval 的默认分支一致
+      // 空条件（缺 kind）：null 条件语义，恒真（compile_condition(None) 同款）
       true
     } else {
-      // 未知 kind：保守起见恒真（不阻断事件），与 matcher 的默认分支一致
-      true
+      // C-01 fail-closed：未知 kind 不恒真——配置期 loader 已拒绝未知 kind，
+      // 此处是运行时兜底（如直接构造 ConditionSpec 的 API 调用）。
+      // 未知条件必须阻断事件，避免"以为加了过滤实际对所有文件执行"。
+      false
     }
   }
 }

@@ -112,3 +112,10 @@ test "非法 JSON expr 容错：all 空数组恒真，不崩溃" {
   let c = Some(cond("all", "not-json"))
   assert_true(@rule.condition_matches(c, mk_ev("a", 0)))
 }
+
+///|
+/// C-01 fail-closed：未知 kind 在运行时阻断事件（不恒真）
+test "fail_closed: 未知 kind 不匹配任何事件" {
+  let c = Some(cond("age_seconds", "3600"))
+  assert_false(@rule.condition_matches(c, mk_ev("a.tmp", 101)))
+}

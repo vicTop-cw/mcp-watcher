@@ -13,7 +13,7 @@ mcp-watcher 不是"通用的文件监控触发器"，而是带**产物生命周�
 ### 2.1 环境要求
 
 - MoonBit 工具链（本项目实测版本：`0.1.20261104`）
-- 依赖：`vicTop-cw/RX-MBT@0.4.6`、`moonbitlang/async@0.22.9`、`moonbitlang/x@0.5.5`（构建时自动拉取，见 `moon.mod`）
+- 依赖：`vicTop-cw/RX-MBT@0.5.1`、`moonbitlang/async@0.22.11`、`moonbitlang/x@0.5.9`（构建时自动拉取，见 `moon.mod`）
 
 ### 2.2 构建
 
@@ -114,7 +114,7 @@ moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 | `events` | array\<string\> | 文件事件 `create` / `modify` / `delete` / `rename` / `attrib` / `all`；或 interval 触发源 `interval:<ms>`（EP-03b，最小 1000ms，走真实时钟定时发射，可与其他事件类型混用） |
 | `patterns` | array\<string\> | glob 模式（如 `*.tmp`、`**/*.log`） |
 | `exclude` | array\<string\> | 排除模式，**优先于** patterns 匹配 |
-| `conditions` | array\<object\> | 条件（AND 语义）：`age_seconds` / `file_size_gt` / `file_size_lt` / `mime_contains` / `not_modified_for` / `custom_script` |
+| `condition` | object? | 条件（**单数**；fail-closed：未知字段/未知 kind 一律报 schema 错）。原子 kind：`name_contains`（可用）、`size_gt`（⚠️ 事件不携带 size，当前恒不匹配，见 §3.3）；组合器：`all` / `any` / `not`（`expr` 为子条件 JSON 串） |
 | `priority` | int | 优先级，数值大者先执行（`from_priority` 映射 Critical/High/Medium/Low/Debug） |
 | `stop_after` | bool | once 语义：命中一次后本规则退场 |
 | `guard` | object? | 守卫门配置（§5.1），动作执行前准入 |
@@ -141,6 +141,12 @@ moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 | `kind` | 动作类型：`command`（已落地） / `internal`（EP-01a：`reload_config` / `pause_watch` / `resume_watch` / `log_event`，已落地） / `mcp_tool_call`（EP-01c：stdio 桥仅 js 落地，native/wasm 返回可诊断错误） / `webhook`（EP-01 扩展位） |
 | `argv` | 命令参数数组（**只走 argv，绝不走 shell**；`argv[0]` 必须在 `allowed_programs` 白名单内） |
 | `acceptance` | 验收门配置（§5.2），仅 command 有效 |
+
+**条件 DSL 契约（重要）**：
+- 字段名是**单数 `condition`**，不是 `conditions` 数组——写错会报 schema 错（fail-closed），不会静默忽略。
+- 合法 kind 仅 `name_contains` / `size_gt` / `all` / `any` / `not`。文档早期版本的 `age_seconds` / `file_size_gt` / `mime_contains` / `not_modified_for` / `custom_script` **未实现**，写了会报 schema 错。
+- `size_gt` 当前恒不匹配：文件事件不携带 size 字段（FsEvent.size 恒 0），需等事件源 stat 增强后才能用。需要按大小过滤请用 `name_contains` 之外的方式或等待后续版本。
+- 组合器 `all` / `any` 的 `expr` 是子条件 JSON 数组串，`not` 的 `expr` 是单个子条件 JSON 对象串；子条件的 kind 同样受白名单校验。
 
 ### 3.5 变量占位符
 
@@ -252,7 +258,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | `--type <file\|dir>` | 节点类型过滤 |
 | `--ext <ext>` | 扩展名（小写、不含点） |
 | `--min-size` / `--max-size` | 字节大小区间 |
-| `--mtime-after` / `--mtime-before` | mtime 区间（毫秒时间戳） |
+| `--mtime-after` / `--mtime-before` | mtime 区间（**秒级 Unix 时间戳**，如 `1795790000`；与 `index/fs_stub.c` 的 FILETIME→Unix 秒换算一致） |
 | `--limit <n>` | 返回条数（<=0 不限） |
 | `--format <text\|jsonl>` | 输出格式 |
 | `--db <path>` | 显式指定索引库（优先于配置 db_path） |
@@ -347,19 +353,25 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 
 - 总体设计：`workbuddy/plan/design-spec.md`
 - 配置契约：`workbuddy/plan/config-schema.md`
-- 双门禁设计：`PLAN-gates.md`
+- 双门禁设计：`fist-mbt/plans/PLAN-gates.md`
 - 工作区索引与向量召回扩展位：`workbuddy/plan/vector-index-design.md`
 - 双进程集成测试物料：`tests/harness/README.md`、`tests/harness/server_contract.md`
 - 申报材料：`competition/项目申报书.md`
 
-## 8. 门禁读数（2026-11-23 本机实测）
+## 8. 门禁读数（2026-12-01 本机实测，提交 932ab2d）
+
+> 历史读数不引述为当前值。完整实测记录见 `reports/2026-12-01-mvp-remediation/02-gate-readings.md`。
 
 | 项 | 读数 |
 |---|---|
-| `moon check --target native` | 0 errors / 82 warnings |
-| `moon test --target native` | 本项目用例 292 个，failed: 0（含 sqlite 47/47、index 4/4） |
-| `moon test --target js` | 本项目用例 292 个，failed: 0 |
-| `moon test --target wasm` | 本项目用例 292 个，failed: 0 |
-| `tests/harness/run.sh basic` | `RESULT: PASS`（双进程 + 路径粘连回归） |
-| `tests/harness/run.sh deny` | `RESULT: PASS`（ExecPolicy 拒绝可观测） |
+| `moon check --target native --deny-warn` | 0 errors / 0 warnings |
+| `moon check --target js --deny-warn` | 0 errors / 0 warnings |
+| `moon check --target wasm --deny-warn` | 0 errors / 0 warnings |
+| `moon test --target native` | 344 例，failed: 0 |
+| `moon test --target js` | 234 例，failed: 0 |
+| `moon test --target wasm` | 227 例，failed: 0 |
+| `tests/harness/run.sh basic` | `RESULT: PASS` |
+| `tests/harness/run.sh deny` | `RESULT: PASS` |
+| `tests/harness/run.sh multi-root` | `RESULT: PASS` |
+| `python tests/harness/ttl_lifecycle/run.py` | `RESULT: PASS`（真实时钟 8.0s，TTL 到期自动回收全链路） |
 | `moon test --target wasm-gc` | 编译失败（RX-MBT fs_* 未绑定，依赖侧缺口） |

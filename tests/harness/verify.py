@@ -56,9 +56,12 @@ def field_matches(actual, expected) -> bool:
     return actual == expected
 
 
+EXPECT_KEYS = ("rule_id", "event", "action_type", "exit", "path", "stdout", "stderr")
+
+
 def match(result: dict, exp: dict) -> bool:
     for key, want in exp.items():
-        if key == "rule_id" or key == "event" or key == "action_type" or key == "exit":
+        if key in ("rule_id", "event", "action_type", "exit"):
             if not field_matches(result.get(key), want):
                 return False
         elif key == "path":
@@ -69,11 +72,27 @@ def match(result: dict, exp: dict) -> bool:
             base = _basename(actual) if isinstance(actual, str) else None
             if not field_matches(base, want):
                 return False
-        elif key == "stdout" or key == "stderr":
+        elif key in ("stdout", "stderr"):
             if not field_matches(result.get(key), want):
                 return False
-        # 其它未知 key 忽略（场景文件可能带注释性字段）
+        # 未知 key 已在 check_expects 中校验为 FAIL，此处不再静默忽略
     return True
+
+
+def check_expects(expects) -> list:
+    """返回期望字段的 schema 缺陷列表（未知 key 会静默恒真，必须拦截）。"""
+    defects = []
+    for i, e in enumerate(expects):
+        if not isinstance(e, dict):
+            defects.append(f"第 {i+1} 条期望不是对象: {e!r}")
+            continue
+        unknown = [k for k in e if k not in EXPECT_KEYS]
+        if unknown:
+            defects.append(
+                f"第 {i+1} 条期望含未知字段 {unknown}（会被静默忽略，恒真）"
+                f"；合法字段: {list(EXPECT_KEYS)}"
+            )
+    return defects
 
 
 def check_schema(results) -> list:
@@ -98,7 +117,7 @@ def main(argv=None):
     scenario = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
     expects = scenario.get("expect", [])
 
-    defects = check_schema(results)
+    defects = check_schema(results) + check_expects(expects)
     unmatched = list(expects)
     extra = []
     for r in results:

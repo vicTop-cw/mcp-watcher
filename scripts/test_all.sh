@@ -288,6 +288,41 @@ run_e2e "e2e"            "bash tests/harness/run.sh basic（双进程 + 路径�
 run_e2e "e2e-deny"       "bash tests/harness/run.sh deny（ExecPolicy 拒绝可观测）"        "deny"
 run_e2e "e2e-multi-root" "bash tests/harness/run.sh multi-root（方案 B 双根探针 A/B 到达）" "multi-root"
 
+# T-04：TTL 生命周期 e2e——最依赖真实时钟 + 真实 FFI + 持久化的核心链路，
+# 必须与其它 e2e 一样纳入统一判绿（退出码 + ^RESULT: PASS 双判）。
+run_ttl_e2e() {
+  local outfile
+  outfile="$(mktemp -d)/ttl-e2e.log"
+
+  if is_skipped "ttl-e2e"; then
+    printf '\n>>> [ttl-e2e] SKIP\n'
+    SUMMARY_ROWS+=("ttl-e2e|SKIP|-- 按 --skip 跳过 --|0")
+    return 0
+  fi
+
+  printf '\n>>> [ttl-e2e] TTL 到期自动回收全链路（真实时钟）\n'
+  local t0 t1 rc
+  t0=$(now_ms)
+  python3 "${SCRIPT_DIR}/../tests/harness/ttl_lifecycle/run.py" > "$outfile" 2>&1
+  rc=$?
+  t1=$(now_ms)
+
+  local verdict detail
+  if [ "$rc" -ne 0 ]; then
+    verdict="FAIL"; detail="ttl_lifecycle/run.py 退出码 $rc"
+    [ "$QUIET" -eq 0 ] && tail -n 30 "$outfile"
+  elif grep -q '^RESULT: PASS' "$outfile"; then
+    verdict="PASS"; detail="TTL 真实时钟到期回收全链路绿"
+  else
+    verdict="FAIL"; detail="ttl_lifecycle 未见 RESULT: PASS"
+    [ "$QUIET" -eq 0 ] && tail -n 30 "$outfile"
+  fi
+  printf '    --> %s  %s  (%s ms)\n' "$verdict" "$detail" "$((t1 - t0))"
+  SUMMARY_ROWS+=("ttl-e2e|$verdict|$detail|$((t1 - t0))")
+  [ "$verdict" = "PASS" ] || OVERALL_RC=1
+}
+run_ttl_e2e
+
 echo
 echo "============================================================================="
 echo " SUMMARY  (moon=$MOON_VERSION)"

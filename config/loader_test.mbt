@@ -27,7 +27,7 @@ test "valid_config: 解析成功" {
 test "missing_watch_id: 报错" {
   let json = "{\"schema_version\":1,\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("watch_id 不能为空"))
   }
 }
@@ -37,7 +37,7 @@ test "missing_watch_id: 报错" {
 test "empty_watch_id: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("watch_id 不能为空"))
   }
 }
@@ -47,7 +47,7 @@ test "empty_watch_id: 报错" {
 test "missing_watch_dir: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("watch_dir 不能为空"))
   }
 }
@@ -57,7 +57,7 @@ test "missing_watch_dir: 报错" {
 test "invalid_schema_version: 报错" {
   let json = "{\"schema_version\":0,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("schema_version 必须 >= 1"))
   }
 }
@@ -67,7 +67,7 @@ test "invalid_schema_version: 报错" {
 test "missing_rules: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\"}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("至少需要一条规则"))
   }
 }
@@ -77,7 +77,7 @@ test "missing_rules: 报错" {
 test "rule_missing_id: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("规则缺少 id"))
   }
 }
@@ -87,7 +87,7 @@ test "rule_missing_id: 报错" {
 test "rule_missing_events: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("缺少 events"))
   }
 }
@@ -97,7 +97,7 @@ test "rule_missing_events: 报错" {
 test "rule_missing_patterns: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("缺少 patterns"))
   }
 }
@@ -107,7 +107,7 @@ test "rule_missing_patterns: 报错" {
 test "rule_missing_actions: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("缺少 actions"))
   }
 }
@@ -117,7 +117,7 @@ test "rule_missing_actions: 报错" {
 test "duplicate_rule_id: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test1\"]}]},{\"id\":\"rule-1\",\"events\":[\"modify\"],\"patterns\":[\"**/*.txt\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test2\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("规则 id 重复"))
   }
 }
@@ -127,7 +127,7 @@ test "duplicate_rule_id: 报错" {
 test "cumulative_validation: 多错误报告" {
   let json = "{\"schema_version\":0,\"watch_id\":\"\",\"watch_dir\":\"\",\"rules\":[]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => {
       assert_true(err.contains("schema_version 必须 >= 1"))
       assert_true(err.contains("watch_id 不能为空"))
@@ -142,7 +142,7 @@ test "cumulative_validation: 多错误报告" {
 test "negative_debounce_ms: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"debounce_ms\":-1,\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"test\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("debounce_ms 不能为负"))
   }
 }
@@ -182,7 +182,7 @@ test "default_debounce_ms: 默认为0" {
 test "validate_function: 公开入口" {
   let cfg = @config.Config::default()
   match @config.validate(cfg) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => {
       assert_true(err.contains("watch_id 不能为空"))
       assert_true(err.contains("watch_dir 不能为空"))
@@ -245,7 +245,7 @@ test "rule_with_multiple_actions: 解析成功" {
 test "invalid_json: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\""
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("JSON 解析失败"))
   }
 }
@@ -459,7 +459,7 @@ test "acceptance: empty object defaults" {
 test "acceptance: unknown field fails closed" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"acceptance\":{\"bogus_field\":1}}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("acceptance"))
   }
 }
@@ -469,12 +469,12 @@ test "acceptance: unknown field fails closed" {
 test "acceptance: wrong type fails closed" {
   let json1 = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"acceptance\":{\"expect_exit\":\"zero\"}}]}]}"
   match @config.Config::from_json(json1) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("acceptance"))
   }
   let json2 = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"acceptance\":{\"stdout_contains\":\"DONE\"}}]}]}"
   match @config.Config::from_json(json2) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("acceptance"))
   }
 }
@@ -484,7 +484,7 @@ test "acceptance: wrong type fails closed" {
 test "acceptance: non-command action rejected" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"webhook\",\"target\":\"http://x\",\"acceptance\":{\"stdout_contains\":[\"x\"]}}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("acceptance"))
   }
 }
@@ -557,7 +557,7 @@ test "guard: on_fail stop parses" {
 test "guard: invalid on_fail fails closed" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"guard\":{\"argv\":[\"test\"],\"on_fail\":\"crash\"},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("guard"))
   }
 }
@@ -567,7 +567,7 @@ test "guard: invalid on_fail fails closed" {
 test "guard: unknown field fails closed" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"guard\":{\"argv\":[\"test\"],\"bogus\":1},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("guard"))
   }
 }
@@ -577,7 +577,7 @@ test "guard: unknown field fails closed" {
 test "guard: empty argv fails closed" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"guard\":{\"argv\":[]},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("guard"))
   }
 }
@@ -636,7 +636,7 @@ test "internal: op and message parse" {
 test "internal: missing op is schema error" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"internal\"}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("op"))
   }
 }
@@ -646,7 +646,7 @@ test "internal: missing op is schema error" {
 test "internal: op on non-internal kind is schema error" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"op\":\"log_event\"}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("op"))
   }
 }
@@ -656,7 +656,7 @@ test "internal: op on non-internal kind is schema error" {
 test "internal: message on non-internal kind is schema error" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-1\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"message\":\"x\"}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(e) => assert_true(e.contains("message"))
   }
 }
@@ -700,7 +700,7 @@ test "interval_rule: interval 条目解析成功" {
 test "interval_invalid_ms: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-ivl\",\"events\":[\"interval:abc\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"tick\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("interval 毫秒数非法"))
   }
 }
@@ -710,7 +710,7 @@ test "interval_invalid_ms: 报错" {
 test "interval_too_small: 报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-ivl\",\"events\":[\"interval:500\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"tick\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("interval 触发间隔过小"))
   }
 }
@@ -730,7 +730,7 @@ test "interval_only_rule: 无 patterns 放行" {
 test "interval_mixed_rule: 无 patterns 仍报错" {
   let json = "{\"schema_version\":1,\"watch_id\":\"test-1\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"rule-ivl\",\"events\":[\"interval:60000\",\"modify\"],\"patterns\":[],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"tick\"]}]}]}"
   match @config.Config::from_json(json) {
-    Ok(_) => assert_true(false)
+    Ok(_) => abort("empty config must fail")
     Err(err) => assert_true(err.contains("缺少 patterns"))
   }
 }
@@ -742,5 +742,94 @@ test "bom_tolerance: 带 BOM 的配置仍可解析" {
   match @config.Config::from_json(json) {
     Ok(cfg) => assert_eq(cfg.watch_id, "bom-watch")
     Err(_) => assert_true(false)
+  }
+}
+
+// ============================================================================
+// C-01 fail-closed：未知字段 / 未知 kind 一律报 schema 错（三规则链）
+// ============================================================================
+
+///|
+/// rule 层未知字段（如把 condition 拼成 conditions）必须报错，不得静默忽略
+test "fail_closed: rule 未知字段 conditions 报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"conditions\":[{\"kind\":\"name_contains\",\"expr\":\".tmp\"}],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) =>
+      assert_true(e.contains("未知字段") && e.contains("conditions"))
+  }
+}
+
+///|
+/// action 层未知字段必须报错
+test "fail_closed: action 未知字段报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"bogus_field\":1}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) =>
+      assert_true(e.contains("未知字段") && e.contains("bogus_field"))
+  }
+}
+
+///|
+/// condition 层未知字段必须报错
+test "fail_closed: condition 未知字段报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"condition\":{\"kind\":\"name_contains\",\"expr\":\".tmp\",\"bogus\":true},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) => assert_true(e.contains("condition 含未知字段"))
+  }
+}
+
+///|
+/// condition 未知 kind 报 schema 错（文档曾列 age_seconds 等未实现 kind）
+test "fail_closed: condition 未知 kind 报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"condition\":{\"kind\":\"age_seconds\",\"expr\":\"3600\"},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) =>
+      assert_true(e.contains("kind 未知") && e.contains("age_seconds"))
+  }
+}
+
+///|
+/// 组合条件子条件未知 kind 同样报错（递归 fail-closed）
+test "fail_closed: 组合条件子条件未知 kind 报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"condition\":{\"kind\":\"all\",\"expr\":\"[{\\\"kind\\\":\\\"mime_contains\\\",\\\"expr\\\":\\\"image\\\"}]\"},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) => assert_true(e.contains("子条件 kind 未知"))
+  }
+}
+
+///|
+/// condition 缺 kind 报 schema 错（空对象不再静默恒真）
+test "fail_closed: condition 缺 kind 报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"condition\":{},\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) => assert_true(e.contains("缺少必填字段 kind"))
+  }
+}
+
+///|
+/// CAP-03：index-only 配置（空 rules + index.enabled）合法；纯空配置仍拒绝
+test "index_only: 空 rules + index.enabled 通过校验" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":true}}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) => {
+      assert_eq(cfg.rules.length(), 0)
+      assert_true(cfg.index.enabled)
+    }
+    Err(_) => abort("index-only should pass")
+  }
+}
+
+///|
+test "index_only: 空 rules 且无 index 仍拒绝" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("empty config must fail")
+    Err(e) => assert_true(e.contains("至少需要一条规则"))
   }
 }

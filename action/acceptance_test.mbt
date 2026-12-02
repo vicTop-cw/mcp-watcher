@@ -102,3 +102,21 @@ test "acceptance_check: multiple failures accumulate" {
   assert_true(res.reason.contains("expect_exit"))
   assert_true(res.reason.contains("ERROR"))
 }
+
+///|
+/// DEPS-01：parse_exit_error 错误文本契约锁定——RX-MBT 版本升级若改变
+/// exec_error_text 文案（RX_EXIT_ERROR_PREFIX / RX_EXIT_STDERR_SEP），
+/// 此测试先行红显，防止退出码恢复静默降级为 -1
+test "deps01: parse_exit_error 锁定 rx 错误文本契约" {
+  let prefix = @action.rx_exit_error_prefix_for_test()
+  let sep = @action.rx_exit_stderr_sep_for_test()
+  let text = prefix + "2" + sep + "boom"
+  let r = @action.parse_exit_error(text)
+  match r {
+    Some((code, err)) => {
+      assert_eq(code, 2)
+      assert_eq(err, "boom")
+    }
+    None => abort("exit error text contract broken")
+  }
+}

@@ -107,6 +107,16 @@ wait "${SERVER_PID}" 2>/dev/null || true
 echo "服务器已退出"
 
 echo "=== 验证结果 ==="
-python3 "${SCRIPT_DIR}/verify.py" --results "${RESULTS_FILE}" --scenario "${SCENARIO_FILE}"
+# T-05：默认启用 --strict（期望与结果完全一致，多余触发即 FAIL）。
+# multi-root 场景含 probe_b 删除探针，可能合法产生额外结果——通过
+# STRICT=0 显式关闭（仅该场景），其余场景一律严格对拍。
+if [ "${STRICT:-1}" = "1" ]; then
+  python3 "${SCRIPT_DIR}/verify.py" --results "${RESULTS_FILE}" \
+    --scenario "${SCENARIO_FILE}" --strict
+else
+  echo "（STRICT=0：跳过多余结果检查）"
+  python3 "${SCRIPT_DIR}/verify.py" --results "${RESULTS_FILE}" \
+    --scenario "${SCENARIO_FILE}"
+fi
 
 echo "=== 测试完成 ==="

@@ -19,18 +19,9 @@
 // ============================================================================
 
 ///|
-/// 调度循环魔法数字收敛
-/// LOG_ROTATE_THRESHOLD：日志超过该条数时清空（轮转）
-/// MAIN_LOOP_SLEEP_MS：主循环休眠间隔（毫秒）
-const LOG_ROTATE_THRESHOLD = 1000
-
-///|
-const MAIN_LOOP_SLEEP_MS = 1000
-
-///|
-/// 真实时钟驱动间隔（毫秒）：run_scheduler 内 spawn 的 drive_real_clock 周期
-/// （EP-02a；与 cmd/main/main.mbt 同名常量同值，跨包不可见故各自定义）
-const CLOCK_DRIVE_INTERVAL_MS : Int64 = 100L
+/// OBS-01：原 run_scheduler 死代码及其三个专属常量（LOG_ROTATE_THRESHOLD /
+/// MAIN_LOOP_SLEEP_MS / CLOCK_DRIVE_INTERVAL_MS）已删除——生产路径 run_daemon
+/// 自带时钟驱动与日志落盘轮转（见 cmd/main/main.mbt）。
 
 ///|
 /// 热重载订阅数：create.* + modify.* 两条总线订阅
@@ -109,6 +100,11 @@ pub fn attach_rules(
   // EP-02b 已挂账 id 集（热重载增量重挂的差集依据）：Some = 每条规则挂订后
   // 追加 id；None = 不记账（位级兼容）
   attached_ids~ : Ref[Array[String]]? = None,
+  // ARCH-05：订阅句柄账本（热重载重挂的注销依据）——id → bus 订阅 id 列表
+  // 与 interval 订阅。Some = attach 时记账；reload hook 据此对「events 变更 /
+  // 被移除」的规则 unregister + dispose，再重挂新形状（位级兼容：None = 不记）
+  subscription_ids~ : Ref[Map[String, Array[Int32]]]? = None,
+  interval_subs~ : Ref[Map[String, Array[@rx.Subscription]]]? = None,
   // P3：产物 TTL 追踪表 + 生命周期事件出口（daemon 持有；None = 只落本地累加器）
   tracked~ : Ref[@action.ProductTracker] = Ref::Ref({ records: [], }),
   lifecycle_bus~ : @action.LifecycleBus? = None,
@@ -200,11 +196,26 @@ pub fn attach_rules(
     for ev_name in event_names_of(rule) {
       // P1：priority 落到 TriggerRegistry（rx 派发时按 priority 降序、同优先保持
       // 注册序）；规则表自身的预排序只决定注册序 tie-break，不再是唯一依据。
-      let _ = bus.subscribe(
+      let sub_id = bus.subscribe(
         ev_name,
         fn(ev : @rx.TriggerEvent[@watch.FsEvent]) { fire(ev.payload) },
         priority=rule.priority,
       )
+      // ARCH-05：订阅句柄记账（热重载重挂据此注销旧形状）
+      match subscription_ids {
+        Some(m) => {
+          let lst = match m.val.get(rule.id) {
+            Some(l) => l
+            None => {
+              let nl = []
+              m.val.set(rule.id, nl)
+              nl
+            }
+          }
+          lst.push(sub_id)
+        }
+        None => ()
+      }
       subscribed.val = subscribed.val + 1
     }
     // EP-03b：interval 触发源——events 里的 "interval:<ms>" 条目经 EP-01d
@@ -212,12 +223,26 @@ pub fn attach_rules(
     // 触发，免任务组）；合成事件空路径 + Other 类型，fire 内按 live 规则的
     // interval-ness 跳过 dispatch
     if interval_ms_of(rule) > 0L {
-      let _ = @rx.interval(interval_ms_of(rule)).subscribe_on_next(fn(
+      let sub = @rx.interval(interval_ms_of(rule)).subscribe_on_next(fn(
         tick : Int64,
       ) {
         let _ = tick
         fire(@watch.FsEvent::new(@config.EventType::Interval, "", false, 0, 0))
       })
+      match interval_subs {
+        Some(m) => {
+          let lst = match m.val.get(rule.id) {
+            Some(l) => l
+            None => {
+              let nl = []
+              m.val.set(rule.id, nl)
+              nl
+            }
+          }
+          lst.push(sub)
+        }
+        None => ()
+      }
       subscribed.val = subscribed.val + 1
     }
     // EP-02b：记账已挂订 id（热重载增量重挂据此差集）
@@ -398,59 +423,10 @@ pub fn interval_ms_of(rule : @config.Rule) -> Int64 {
 ///|
 /// 调度主循环
 ///
-/// P0 实现：启动后台 fs 监控任务 → 规则挂到 EventBus → 主线程等待。
+/// OBS-01：原 `run_scheduler()`（含 1000 条日志轮转）已删除——它全仓无调用点，
+/// 而真正生产路径 `run_daemon()` 的 log/records 无轮转，导致长驻守护内存
+/// 无界增长。落盘 + 轮转已接入 run_daemon 的独立任务组（见 cmd/main/main.mbt）。
 ///
-/// 参数：
-///   config - 运行配置
-///
-/// 返回：规则数与订阅数的摘要（成功）；失败时给出可诊断错误
-pub async fn run_scheduler(config : @config.Config) -> Result[String, String] {
-  // 真实时钟必须先注入，否则 rx 的 real_now 返回虚拟时钟占位值
-  @rx.install_real_clock()
-  let bus : @rx.EventBus[@watch.FsEvent] = @rx.EventBus::new()
-  // 日志轮转：限制最大 1000 条，避免内存无限增长
-  let log : Ref[Array[String]] = Ref::Ref([])
-  // 真实执行记录累加器
-  let records : Ref[Array[ExecRecord]] = Ref::Ref([])
-  // 执行策略：允许清单为空（安全默认——不因配置而执行任意命令）
-  let policy = @action.build_policy(allowed_programs(config))
-  let n = attach_rules(
-    config.rules,
-    bus,
-    policy,
-    config.watch_dir,
-    config.logging,
-    log,
-    records,
-  )
-  // 启动后台监控任务（rx 订阅同步阻塞，故必须放独立 async 任务）
-  // 使用 with_task_group 管理后台任务生命周期
-  @async.with_task_group(fn(group : @async.TaskGroup) {
-    // EP-02a：真实时钟驱动——install_real_clock 只注入墙钟，不推进；
-    // 缺驱动则 debounce_real / interval 等时间算子挂在虚拟时钟上永不触发
-    let _ = group.spawn(() => @rx.drive_real_clock(CLOCK_DRIVE_INTERVAL_MS))
-    let _ = group.spawn(() => {
-      @watch.spawn_watch_task(
-        config.watch_dir,
-        config.recursive,
-        bus,
-        debounce_ms=config.debounce_ms.to_int64(),
-      )
-    })
-  })
-  // 阻塞等待，直到任务组被取消
-  // 使用一个无限循环来保持调度器运行
-  while true {
-    // 日志轮转：超过 LOG_ROTATE_THRESHOLD 条时清空旧日志
-    if log.val.length() > LOG_ROTATE_THRESHOLD {
-      log.val = []
-    }
-    @async.sleep(MAIN_LOOP_SLEEP_MS)
-  }
-  Ok("规则数 " + n.to_string() + "，订阅数 " + n.to_string())
-}
-
-///|
 /// 返回配置显式声明的命令白名单（用于构造 ExecPolicy）
 ///
 /// 安全语义（2026-11-17 修正）：白名单必须**显式声明**在配置的
