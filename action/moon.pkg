@@ -45,6 +45,8 @@ options(
     "webhook_native_test.mbt": [ "native" ],
     // EP-01c mcp_tool_call：js 目标 stdio 真实 e2e（本地 mock server）/ native 诚实降级
     "mcp_stdio_js_test.mbt": [ "js" ],
+    // EP-01c 真实对拍：js 目标对真实 FIST-Mbt server 的 tools/call e2e
+    "mcp_real_server_js_test.mbt": [ "js" ],
     "mcp_native_test.mbt": [ "native" ],
   },
   "native-stub": [ "fs_list_stub.c" ],
