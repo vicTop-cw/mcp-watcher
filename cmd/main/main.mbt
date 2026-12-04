@@ -619,6 +619,26 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
   )
   println("  rules_file 热重载订阅：" + nrl.to_string())
 
+  // OPS-04：pidfile 就绪注册——**提前到 index 全量 walk 之前**。
+  // 原设计在 watch 订阅挂载后写 pidfile，但全量 walk（最长 30 分钟）发生在
+  // 写 pidfile 之前，start 父进程 5 秒等待窗口内 pidfile 迟迟不出现 → 超时
+  // 报"未完成启动登记"。改为先写 pidfile（start 及时登记），walk 与 watch
+  // 订阅在后台进行——start 报"启动成功"时守护已在运行，walk 完成前事件由
+  // watch 订阅兜底（事件先入 bus，索引补扫后 catch-up）。
+  if self_pidfile != "" {
+    match write_file(self_pidfile, pidfile_content(cfg.watch_id, self_pid)) {
+      Ok(_) =>
+        println(
+          "  pidfile  ：" +
+            self_pidfile +
+            "（pid=" +
+            self_pid.to_string() +
+            "）",
+        )
+      Err(e) => println("  ⚠ pidfile 写入失败：" + e)
+    }
+  }
+
   // ═══ index 索引（vector-index-design §5）：P0 阶段可选能力 ═══
   // 启动顺序（§5.2 防丢事件）：先全量 walk 建库（含断点/增量校验），
   // 完成后再订阅事件流做增量 upsert/delete；建库失败 → 旁路降级，不
@@ -787,23 +807,6 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
         },
       )
     })
-    // OPS-04：pidfile 就绪注册——watch 订阅已挂载（上面的 spawn 已入队），
-    // 此刻写 pidfile，start 父进程等到的"启动成功"才与真实监控能力对齐。
-    // 全量 walk（index.open_index，最长 30 分钟）在此之前发生：窗口期事件
-    // 丢失问题随注册后移而消除（walk 期间 pidfile 不存在，start 会继续等）。
-    if self_pidfile != "" {
-      match write_file(self_pidfile, pidfile_content(cfg.watch_id, self_pid)) {
-        Ok(_) =>
-          println(
-            "  pidfile  ：" +
-            self_pidfile +
-            "（pid=" +
-            self_pid.to_string() +
-            "）",
-          )
-        Err(e) => println("  ⚠ pidfile 写入失败：" + e)
-      }
-    }
     // P3：TTL 到期清扫任务——按真实时间周期扫追踪表，把到期产物移入
     // `<watch_dir>/.mcp-watcher-trash/<纳秒桶>/`（可恢复）。Ref 原地清扫：
     // 失败留账下轮重试、源已不在按 already-gone 幂等收口、count 为
