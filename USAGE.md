@@ -37,7 +37,7 @@ moon run cmd/main -- validate --rules .mcp-watch.json
 moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 ```
 
-> 版本以 `moon.mod` 声明为准（当前 0.2.5）。CLI `help` 输出的版本号已收敛到共享常量源 `util/version.mbt` 的 `APP_VERSION`，与 `moon.mod` 保持一致。
+> 版本以 `moon.mod` 声明为准（当前 0.2.7）。CLI `help` 输出的版本号已收敛到共享常量源 `util/version.mbt` 的 `APP_VERSION`，与 `moon.mod` 保持一致。
 
 ## 3. 规则文件：`.mcp-watch.json`
 
@@ -263,7 +263,26 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | `--format <text\|jsonl>` | 输出格式 |
 | `--db <path>` | 显式指定索引库（优先于配置 db_path） |
 
-### 4.8 help
+### 4.8 rebuild — 索引全量重建（native，带备份回滚点）
+
+```bash
+./main.exe rebuild <watch_dir> [--db <path>]
+```
+
+- `watch_dir` 是**位置参数**（必填），配置从 `<watch_dir>/.mcp-watch.json` 读取；
+- 先把旧库及其 `-wal`/`-shm` 伴生文件备份为 `.bak`，再全量重建；失败时可用 `.bak` 回滚；
+- 守护进程运行中拒绝重建（pid 身份校验，避免与增量写并发）；
+- 库损坏的推荐恢复路径就是本命令（不再需要手工删库）。
+
+### 4.9 version — 版本与构建时间
+
+```bash
+./main.exe version
+```
+
+一行输出 `mcp-watcher v<APP_VERSION>` 与可执行文件构建时间（UTC），用于区分同一版本号的不同构建（OPS-12）。
+
+### 4.10 help
 
 ```bash
 ./main.exe help
@@ -343,7 +362,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 
 ### 6.8 search 提示"索引未启用"或"索引库不存在"？
 
-`search` 要求 `<watch_dir>/.mcp-watch.json` 中 `index.enabled=true`，且索引库已由服务启动时建立（默认 `<watch_dir>/.mcp-watch-index.db`）。当前无独立 rebuild 子命令，库损坏时删除库文件并重启服务重建。索引仅 native 可用（依赖 sqlite native stub）。
+`search` 要求 `<watch_dir>/.mcp-watch.json` 中 `index.enabled=true`，且索引库已由服务启动时建立（默认 `<watch_dir>/.mcp-watch-index.db`）。库损坏时用 `rebuild <watch_dir>` 重建（带 `.bak` 回滚点，见 §4.8），无需手工删库。索引仅 native 可用（依赖 sqlite native stub）。
 
 ### 6.9 这是向量数据库吗？能做语义相似度搜索吗？
 
@@ -368,7 +387,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | `moon check --target js --deny-warn` | 0 errors / 0 warnings |
 | `moon check --target wasm --deny-warn` | 0 errors / 0 warnings |
 | `moon test --target native` | 377 例，failed: 0 |
-| `moon test --target js` | 257 例，failed: 0 |
+| `moon test --target js` | 258 例，failed: 0 |
 | `moon test --target wasm` | 249 例，failed: 0 |
 | `tests/harness/run.sh basic` | `RESULT: PASS` |
 | `tests/harness/run.sh deny` | `RESULT: PASS` |

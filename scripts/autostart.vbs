@@ -38,9 +38,11 @@ If Not fso.FileExists(exe) Then
   WScript.Quit 1
 End If
 
-Dim dirs(1)
+Dim dirs(2)
 dirs(0) = "E:\IDEProjects\AI"
 dirs(1) = "D:\work\clip"
+' WeChat source root (ChrW keeps this VBS pure ASCII under GBK).
+dirs(2) = "D:\" & ChrW(&H5FAE) & ChrW(&H4FE1) & ChrW(&H804A) & ChrW(&H5929) & ChrW(&H8BB0) & ChrW(&H5F55) & "\xwechat_files\cw271390645_1040\msg\file\2026-12"
 
 Dim failures
 failures = 0

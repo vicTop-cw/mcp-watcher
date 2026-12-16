@@ -1,0 +1,11 @@
+{
+  "moon": {
+    "min_version": "0.1.20261207",
+    "verified_version": "0.1.20261207 (454d7df 2026-12-07)",
+    "note": "本仓门禁以此版本实测通过：moon check native/js/wasm --deny-warn 0 error 0 warning；moon build --target js；moon test --target js 全绿；moon fmt --check 绿。"
+  },
+  "node": {
+    "min_version": "24.0.0",
+    "note": "JS 后端运行时下限。"
+  }
+}

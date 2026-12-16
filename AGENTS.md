@@ -20,7 +20,7 @@ AIGC:
 
 | 项 | 值 |
 |----|----|
-| 可执行文件 | `E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe`（v0.2.5） |
+| 可执行文件 | `E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe`（源码版本 v0.2.7，产物需重新构建才刷新） |
 | 已建索引目录 | `E:\IDEProjects\AI`（约 669,000 节点）、`D:\work\clip`（约 9,600 节点） |
 | 索引库 | `<watch_dir>\.mcp-watch-index.db`（配置里 `index.db_path` 可直接指定） |
 | 配置 | `<watch_dir>\.mcp-watch.json`（`watch_id` / `exclude` / `index` / `rules`） |
@@ -80,6 +80,8 @@ $mw = 'E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe'
 & $mw reload  --rules 'D:\work\clip\.mcp-watch.json'   # 规则热重载，不停机
 & $mw validate --rules 'D:\work\clip\.mcp-watch.json'  # 只校验不启动
 & $mw run     --rules <cfg> --watch-dir <dir>     # 前台运行（排障用）
+& $mw rebuild 'D:\work\clip'                      # 索引全量重建（旧库含 wal/shm 备份为 .bak，守护运行中拒绝）
+& $mw version                                     # 版本 + 构建时间（区分同版本不同构建）
 ```
 
 - `start` 会派生**无控制台**的孤儿进程常驻，父进程轮询 pidfile 后退出；pidfile 已存在且进程存活时拒绝重复启动（幂等）。
@@ -98,7 +100,7 @@ $mw = 'E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe'
 - 表结构：`fs_nodes(rowid, path, rel_path, parent, depth, type, size, mtime, ctime, ext, embedding)` + `meta(walk_state, node_count, schema_version, fts_mode)`。
 - **索引更新与用户规则 DSL 完全解耦**：规则只配 `index-only-placeholder`（永不命中的 glob），索引照样增量同步。这是硬约束，不要为了"让索引动起来"去写假规则。
 - 去抖默认 `debounce_ms = 200`；native 目标不再依赖 rx 真实时钟驱动（旧实现在阻塞轮询下会被饿死，导致 `apply_event` 永不触发）。
-- 全量重建：`stop` 后删除 `.mcp-watch-index.db`（含 `-wal` / `-shm`），再 `start`，`walk_state != done` 会触发 `full_walk`（AI 目录约 30 分钟，clip 数秒）。
+- 全量重建：优先用 `& $mw rebuild 'E:\IDEProjects\AI'`（旧库含 `-wal`/`-shm` 先备份为 `.bak` 再重建，失败可回滚；守护运行中会拒绝）。手工兜底：`stop` 后删除 `.mcp-watch-index.db`（含 `-wal` / `-shm`），再 `start`，`walk_state != done` 会触发 `full_walk`（AI 目录约 30 分钟，clip 数秒）。
 
 验证增量是否工作：
 
@@ -124,7 +126,7 @@ Remove-Item 'D:\work\clip\__probe.txt'   # 删除后应命中 0 条
 
 1. **关键词检索无倒排**：本机 sqlite 运行期 FTS5 不可用（`meta.fts_mode = like-only`），关键词走 `path`/`rel_path` 的 LIKE 全表扫描 —— 结果正确，但在 60 万级节点上约 2.5 s。
 2. **只索引元数据**：不存文件内容，`embedding` 列恒空（P1 占位），不支持语义检索。
-3. **守护停机期间的变更不补扫**：daemon 未运行时新增/修改的文件不会在下次启动时自动入库（仅 `fs_nodes` 为空、`walk_state != done` 时才全量重建）；需要时按第 4 节删库重建。
+3. **停机窗口的「删除」不补扫**：OPS-05 心跳水位补扫（`incremental_rescan`，以 `meta.heartbeat` 为界 stat 全树、仅 upsert mtime 更新的节点）会让停机期间的新增/修改在下次启动后自动入库；但**删除事件不可恢复**（文件已不存在，无从索引移除的依据），需要时用 `rebuild` 全量重建。
 4. **`home` / 网络路径**：索引库路径禁止指向 `C:\Windows`、`C:\Program Files` 等系统目录（配置校验会拦）。
 5. **单次启动只服务一个 watch_dir**：多目录 = 多守护 + 多库。
 6. **`meta.node_count` 是建库快照**：增量入库只写 `fs_nodes`，不回写该计数（67 万行 `count(*)` 约 84 ms，不宜每事件刷新）。判断同步是否生效请看探针或 `select count(*) from fs_nodes`，别看 `meta.node_count`。
@@ -133,11 +135,13 @@ Remove-Item 'D:\work\clip\__probe.txt'   # 删除后应命中 0 条
 
 ## 7. 开发门禁（改代码后必须过）
 
+> 工具链地板：**moon ≥ 0.1.20261207**（机器可读声明 `toolchain.json`，JS 后端 Node ≥ 24）。低于该版本的 `moon fmt` 会按旧格式改写文件、`moon fmt --check` 必红。
+
 ```powershell
 cd E:\IDEProjects\AI\mcp-watcher
 moon check --target native --deny-warn;  moon check --target js --deny-warn;  moon check --target wasm --deny-warn   # 三个 0 error 0 warning
-moon test  --target native   # 377 例
-moon test  --target js       # 257 例
+moon test  --target native   # 377 例（需先把 sqlite\vendor 加入 PATH，否则测试进程报 0xc0000135 找不到 sqlite3.dll）
+moon test  --target js       # 258 例（0.1.20261207 实测）
 moon test  --target wasm     # 249 例
 moon fmt --check
 moon build --target native cmd/main   # 产物 _build/native/debug/build/cmd/main/main.exe

@@ -1,23 +1,28 @@
-# moon 鏋勫缓浜х墿锛坢oon 鑷姩鐢熸垚锛屼笉鍏ュ簱锛?_build/
+# moon 构建产物（moon 自动生成，不入库）
+_build/
 pkg.generated.mbti
 
-# 杩愯鏃剁姸鎬?fist-mbt.db
+# 运行时状态 / 临时产出
 temp/
 output/
 
-# 宸ュ叿 / agent 鐘舵€?.arts/
+# 工具 / agent 状态
+.arts/
 .codeartsdoer/
 .workbuddy/
+.atomcode/
 
-# 娴嬭瘯杩愯鏃朵骇鐗?tests/harness/.results.jsonl
+# 测试运行时产物
+tests/harness/.results.jsonl
 tests/harness/.watch/
 tests/harness/.ready
+tests/harness/.server.*.txt
 tests/probe/.tmp_r2/
 tests/probe/.tmp_r2b/
+.p3-*/
 __pycache__/
 *.pyc
 *.log
-.atomcode/
 
 # 项目申报书，不入库
 项目申报书.md
@@ -29,11 +34,8 @@ check_*.txt
 test_native_*.txt
 moon.mod.bak
 
-# 工具状态 / 运行库 / 测试产物（落实为有效规则）
-.arts/
-fist-mbt.db
-tests/harness/.results.jsonl
-
-# fist-mbt ����ʱ״̬��db / tmp ��־������⣩
+# fist-mbt 运行时状态（db / WAL / tmp 日志，不入库）
 .fist-mbt/
-tests/harness/.server.*.txt
+fist-mbt.db
+fist-mbt.db-shm
+fist-mbt.db-wal

@@ -174,9 +174,11 @@ pub fn BatchIndex::flush_budget(self : BatchIndex, budget : Int32) -> Int32 {
     }
   }
   // applied 同步裁剪：只保留未在本片执行的事件（提交失败重放口径）
-  let keep_applied : Array[@watch.FsEvent] = self.applied.filter(
-    fn(ev : @watch.FsEvent) { keep_latest.get(ev.path) is Some(_) },
-  )
+  let keep_applied : Array[@watch.FsEvent] = self.applied.filter(fn(
+    ev : @watch.FsEvent,
+  ) {
+    keep_latest.get(ev.path) is Some(_)
+  })
   for ev in slice {
     apply_one(self.h, ev)
   }

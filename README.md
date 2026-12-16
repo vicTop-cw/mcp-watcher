@@ -102,7 +102,7 @@ mcp-watcher 不是一个"通用的文件监控触发器"。它是面向 AI 工�
 | `ext`       | 扩展位注册表（EP-01~EP-12） |
 | `cron`      | cron 表达式解析与下次触发计算（纯逻辑、可测） |
 | `scheduler` | 事件源 + cron 合并的主循环（已接入 rx EventBus；含 guard/acceptance 双门禁与热重载接线） |
-| `cmd/main`  | CLI 入口（validate/start/status/run/reload/search/help；stop 为 P1） |
+| `cmd/main`  | CLI 入口（validate/start/status/stop/run/reload/search/rebuild/version/help，全部子命令已落地） |
 | `index`     | 工作区文件/文件夹元数据索引（native 专属，SQLite FTS5；事件驱动增量更新 + 防自噬） |
 | `sqlite`    | SQLite 绑定（native C stub + 内置 SQLite 3.54.1 DLL/导入库，不依赖机器全局 sqlite3；js node:sqlite 双实现；`supported_targets=native` 供 index 使用） |
 
@@ -114,9 +114,10 @@ mcp-watcher 不是一个"通用的文件监控触发器"。它是面向 AI 工�
 
 - ✅ 产品定位与四大支柱（本文）
 - ✅ 详细设计决议 `workbuddy/plan/design-spec.md`、配置契约 `config-schema.md`、rx 依赖决策 `rx-mbt-dependency.md`、复用与测试规划 `reuse-and-test-plan.md`
-- ✅ **项目架构已落地**（本仓库包结构）：`config`/`watch`/`rule`/`action`/`ext`/`cron`/`scheduler`/`cmd/main` 核心包 + `index`/`sqlite` 工作区索引包（native 专属）；当前版本 **0.2.6**（`moon.mod` 与 `util/version.mbt::APP_VERSION` 同源），依赖 `vicTop-cw/RX-MBT@0.5.1` + `moonbitlang/async@0.22.11` + `moonbitlang/x@0.5.9`
-  - 门禁（2026-12-02 实测，ARCH-03/04·OPS-05/06·ARCH-01·OPS-12 修复批次）：`moon check --target native/js/wasm` 三目标 **0 errors / 0 warnings**（--deny-warn）；`moon test` native **377 用例 / failed: 0**、js **257 用例 / failed: 0**、wasm **249 用例 / failed: 0**；`moon build --target native` 退出码 0。e2e 五场景 `RESULT: PASS`：basic / deny / multi-root 双进程 harness、TTL 生命周期（`tests/harness/ttl_lifecycle/run.py`，真实时钟、无虚拟时间注入）、index-only 索引检索（`tests/harness/index_only/run.py`，无规则守护 → 真实建库 → search 命中 / 配置 exclude 生效）。读数以本次实测为准，历史数字不引述为当前值。
-- ✅ 已完成：CLI 子命令（validate/start/status/stop/run/reload/search/help，`start`/`stop` 为真实 pidfile + 进程存活检测 + 后台派生的完整实现）、TTL 生命周期动作、trash 物理回收（native，`.mcp-watcher-trash/<时间戳>/<name>` 可恢复）、产物加解密（复用 rx rhop AES-256-GCM，往返可还原）、command + ExecPolicy 白名单、双门禁 guard/acceptance（schema v1.1）、热重载（EP-01d/EP-02b）、internal 四 op（EP-01a）、mcp_tool_call stdio 桥（仅 js，EP-01c）、interval 触发源（EP-03b）、SQLite FTS5 工作区元数据索引 + `search` 只读检索（native）、双进程集成测试物料（`tests/harness/`）
+- ✅ **项目架构已落地**（本仓库包结构）：`config`/`watch`/`rule`/`action`/`ext`/`cron`/`scheduler`/`cmd/main` 核心包 + `index`/`sqlite` 工作区索引包（native 专属）；当前版本 **0.2.7**（`moon.mod` 与 `util/version.mbt::APP_VERSION` 同源），依赖 `vicTop-cw/RX-MBT@0.5.1` + `moonbitlang/async@0.22.11` + `moonbitlang/x@0.5.9`
+  - 工具链地板：**moon ≥ 0.1.20261207**（机器可读声明见 `toolchain.json`；本仓在该版本实测通过，含 `moon fmt` 新格式规则）。JS 后端需 Node ≥ 24。
+  - 门禁（2026-12-16 实测，moon 0.1.20261207 工具链适配批次）：`moon check --target native/js/wasm` 三目标 **0 errors / 0 warnings**（--deny-warn）；`moon build --target js` 退出码 0；全量测试三目标均在本批次实测：native **377** / js **258** / wasm **249**，failed 全 0（native 测试需把 `sqlite/vendor` 加入 PATH，否则测试进程找不到 `sqlite3.dll`）；`moon fmt --check` 绿。e2e 五场景 `RESULT: PASS`：basic / deny / multi-root 双进程 harness、TTL 生命周期（`tests/harness/ttl_lifecycle/run.py`，真实时钟、无虚拟时间注入）、index-only 索引检索（`tests/harness/index_only/run.py`，无规则守护 → 真实建库 → search 命中 / 配置 exclude 生效）。读数以本次实测为准，历史数字不引述为当前值。
+- ✅ 已完成：CLI 子命令（validate/start/status/stop/run/reload/search/rebuild/version/help，`start`/`stop` 为真实 pidfile + 进程存活检测 + 后台派生的完整实现，`rebuild` 带 `.bak` 回滚点，`version` 输出构建时间）、TTL 生命周期动作、trash 物理回收（native，`.mcp-watcher-trash/<时间戳>/<name>` 可恢复）、产物加解密（复用 rx rhop AES-256-GCM，往返可还原）、command + ExecPolicy 白名单、双门禁 guard/acceptance（schema v1.1）、热重载（EP-01d/EP-02b）、internal 四 op（EP-01a）、mcp_tool_call stdio 桥（仅 js，EP-01c）、interval 触发源（EP-03b）、SQLite FTS5 工作区元数据索引 + `search` 只读检索（native）、双进程集成测试物料（`tests/harness/`）
 - 🚧 规划中 / 诚实降级：向量召回（embedding 列 P1 占位，当前恒空，见 `workbuddy/plan/vector-index-design.md`）、webhook 扩展位；js/wasm 的 trash 物理回收因无 `@fs.mkdir`/`@fs.rename` 符号，诚实返回"不支持"
 
 ---

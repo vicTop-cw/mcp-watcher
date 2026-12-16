@@ -3,10 +3,15 @@
 //
 // 子命令：
 //   validate   校验 .mcp-watch.json 规则（语义校验 + 汇总）
-//   run        后台自治运行（守护进程主体）
-//   status     观测运行状态
-//   stop       终止守护进程（预留）
 //   start      启动守护进程（写 pidfile）
+//   status     观测运行状态（pid / watch_id / 存活）
+//   stop       终止守护进程并清理 pidfile（pid 存活校验，不误杀）
+//   run        后台自治运行（守护进程主体）
+//   reload     规则热重载（不停机）
+//   search     工作区索引检索（native）
+//   rebuild    索引全量重建（带 .bak 回滚点，OPS-06）
+//   version    版本 + 构建时间一行输出（OPS-12）
+//   help       打印完整用法
 //
 // run 支持 test-mode 参数（对齐 tests/harness/server_contract.md）：
 //   --watch-dir <DIR>        被监听目录
@@ -23,7 +28,7 @@
 /// 解析后的命令行参数
 #derive(Eq, Debug)
 pub(all) struct CliArgs {
-  /// 子命令（validate / run / status / stop / start / reload / help）
+  /// 子命令（validate / start / status / stop / run / reload / search / rebuild / version / help）
   command : String
   /// 规则配置文件路径
   rules : String
@@ -630,10 +635,10 @@ pub async fn run_daemon(cfg : @config.Config, args : CliArgs) -> Unit {
       Ok(_) =>
         println(
           "  pidfile  ：" +
-            self_pidfile +
-            "（pid=" +
-            self_pid.to_string() +
-            "）",
+          self_pidfile +
+          "（pid=" +
+          self_pid.to_string() +
+          "）",
         )
       Err(e) => println("  ⚠ pidfile 写入失败：" + e)
     }

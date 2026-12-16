@@ -21,7 +21,7 @@
 ///|
 #cfg(target="js")
 extern "js" fn ffi_mcp_write_file(path : String, content : String) -> String =
-  #| (p, c) => { try { process.getBuiltinModule("node:fs").writeFileSync(p, String(c), "utf8"); return "ok"; } catch (e) { return String((e && e.message) || e); } }
+  #| (p, c) => { try { const fs = process.getBuiltinModule("node:fs"); const pathmod = process.getBuiltinModule("node:path"); fs.mkdirSync(pathmod.dirname(String(p)), { recursive: true }); fs.writeFileSync(p, String(c), "utf8"); return "ok"; } catch (e) { return String((e && e.message) || e); } }
 
 ///|
 #cfg(target="js")

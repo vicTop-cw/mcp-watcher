@@ -453,10 +453,9 @@ async test "batch: filter 入口排除 exclude 路径（ARCH-04）" {
     Err(_) => assert_true(false)
     Ok(h) => {
       let before = @index.node_count(h.db)
-      let sf = @watch.SourceFilter::new(
-        db_path=h.db_path,
-        excludes=["**/build-out/**"],
-      )
+      let sf = @watch.SourceFilter::new(db_path=h.db_path, excludes=[
+        "**/build-out/**",
+      ])
       let b = @index.BatchIndex::with_filter(h, filter=sf, max_batch=512)
       // exclude 命中 → 被入口拒绝，不入库（父目录故意不创建：事件由真实
       // 文件系统变更产生，push 层判定不依赖文件存在）
@@ -489,10 +488,9 @@ async test "batch: filter 入口排除 exclude 路径（ARCH-04）" {
 /// ARCH-04：rejects_self 只判防自噬（watch 层专用）——exclude/内置段不再
 /// 在源头拦截，规则可见事件集不受索引配置影响
 test "source_filter: rejects_self 仅防自噬（ARCH-04 拆分）" {
-  let sf = @watch.SourceFilter::new(
-    db_path="/w/.mcp-watch-index.db",
-    excludes=["**/build/**"],
-  )
+  let sf = @watch.SourceFilter::new(db_path="/w/.mcp-watch-index.db", excludes=[
+    "**/build/**",
+  ])
   // 防自噬命中
   assert_true(sf.rejects_self("/w/.mcp-watch-index.db"))
   assert_true(sf.rejects_self("/w/.mcp-watch-index.db-wal"))
