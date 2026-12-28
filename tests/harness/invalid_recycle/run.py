@@ -32,6 +32,13 @@ HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent.parent.parent  # tests/harness/invalid_recycle → 仓库根
 HARD_TIMEOUT_S = 45
 
+# Windows 控制台常见 GBK(cp936)：直接 print 中文/符号会 UnicodeEncodeError，
+# 子进程输出按 locale 解码也会炸（2026-12-18 巡检实测 reader 线程抛
+# UnicodeDecodeError）。与 index_only/run.py 同款统一切 UTF-8。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 def fail(msg: str):
     print(f"FAIL  {msg}")
@@ -110,6 +117,7 @@ def main():
 
     def mw(*a, check=True, **kw):
         r = subprocess.run([str(bin_path), *a], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace",
                            env=env, cwd=str(PROJ), **kw)
         out = (r.stdout or "") + (r.stderr or "")
         print(f"[mw] {' '.join(a)}\n{out.strip()}")

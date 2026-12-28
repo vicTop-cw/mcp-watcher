@@ -202,6 +202,60 @@ test "interval_ms_of: 低于下限触底" {
   assert_eq(@scheduler.interval_ms_of(r), @config.INTERVAL_MIN_MS)
 }
 
+///|
+/// 混合规则（interval + 文件事件）的文件事件**必须**走完整匹配：
+/// patterns 不命中 / 事件类型不符时不得触发（旧实现按 interval_ms_of>0
+/// 一律判 true，任意文件事件都会执行动作）
+test "rule_responds_to_event: 混合 interval 规则不绕过文件匹配" {
+  let r = mk_rule("rule-mixed", ["modify", "interval:60000"], 1, false)
+  // 事件类型匹配但 patterns（*.tmp）不命中 → 不响应
+  assert_false(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Modify, "C:/w/notes.log", 0),
+    ),
+  )
+  // 事件类型与 patterns 都命中 → 响应
+  assert_true(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Modify, "C:/w/a.tmp", 0),
+    ),
+  )
+  // 事件类型不符（create 未声明）→ 不响应
+  assert_false(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Create, "C:/w/a.tmp", 0),
+    ),
+  )
+  // interval 合成事件直达（无文件语义）
+  assert_true(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Interval, "", 0),
+    ),
+  )
+}
+
+///|
+/// interval-only 规则：合成事件响应，文件事件不响应（无文件事件语义）
+test "rule_responds_to_event: interval-only 规则不响应文件事件" {
+  let r = mk_rule("rule-ivl-only", ["interval:60000"], 1, false)
+  assert_true(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Interval, "", 0),
+    ),
+  )
+  assert_false(
+    @scheduler.rule_responds_to_event(
+      r,
+      mk_ev(@config.EventType::Create, "C:/w/a.tmp", 0),
+    ),
+  )
+}
+
 // ---------------------------------------------------------------------------
 // P1 规则内核 · EventBus[FsEvent] 端到端验收（development-plan §P1）
 //
@@ -401,4 +455,39 @@ test "P1 优先级：Rule.priority 落到 TriggerRegistry，高优先先执行" 
   assert_eq(records.val.length(), 2)
   assert_eq(records.val[0].rule_id, "high", msg="首条应为高优先")
   assert_eq(records.val[1].rule_id, "low", msg="次条应为低优先")
+}
+
+///|
+/// 回归锁：attach_rules 只排序**自己的副本**，不得就地改写调用方的规则数组。
+///
+/// 旧实现 `let sorted_rules = rules; sorted_rules.sort_by(...)` —— 数组是引用
+/// 语义，daemon 传进来的 `cfg.rules` 被按优先级原地重排：订阅挂载后调用方
+/// 手里的配置已不是配置文件里的那份（顺序漂移，对拍/诊断/后续重挂都不稳）。
+test "attach_rules：不就地重排调用方 rules 数组（副作用隔离）" {
+  let bus = mk_kernel_bus()
+  let low = mk_rule("low", ["create"], 1, false)
+  let high = mk_rule("high", ["create"], 90, false)
+  let rules = [low, high]
+  let log : Ref[Array[String]] = Ref::Ref([])
+  let records : Ref[Array[@scheduler.ExecRecord]] = Ref::Ref([])
+  let _ = @scheduler.attach_rules(
+    rules,
+    bus,
+    @action.build_policy([]),
+    "C:/tmp",
+    quiet_logging(),
+    log,
+    records,
+  )
+  // 调用方数组顺序必须保持原样（low 仍然在前）
+  assert_eq(rules[0].id, "low", msg="调用方数组被就地重排")
+  assert_eq(rules[1].id, "high", msg="调用方数组被就地重排")
+  // 排序仍然生效（副本内高优先在前：两条都命中，记录按优先序落）
+  bus.publish("create.*", mk_ev(@config.EventType::Create, "C:/tmp/q.tmp", 10))
+  assert_eq(records.val.length(), 2)
+  assert_eq(
+    records.val[0].rule_id,
+    "high",
+    msg="副本排序应保持高优先先执行",
+  )
 }

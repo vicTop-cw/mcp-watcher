@@ -111,7 +111,12 @@ pub fn attach_rules(
   lifecycle_events~ : Ref[Array[@action.LifecycleEvent]] = Ref::Ref([]),
 ) -> Int32 {
   // 按优先级降序排序（高优先级先执行）
-  let sorted_rules = rules
+  //
+  // 必须 copy 后再排：数组是引用语义，旧实现 `let sorted_rules = rules;
+  // sorted_rules.sort_by(...)` 直接改写了**调用方**的数组——daemon 传的是
+  // `cfg.rules`，订阅挂载后配置对象里的规则顺序被悄悄重排（调用方看到的
+  // 配置已不是配置文件里的那份，热重载/诊断/对拍拿到的顺序都不稳定）。
+  let sorted_rules = rules.copy()
   sorted_rules.sort_by(fn(a : @config.Rule, b : @config.Rule) {
     b.priority - a.priority
   })
@@ -142,14 +147,13 @@ pub fn attach_rules(
         Some(l) => l
         None => return
       }
-      // interval 触发（live 规则含 interval 条目）无文件事件语义（类型/
-      // 模式匹配），直达守卫/动作；热重载摘除 interval 后退化为 dispatch
-      // 路径，合成事件空路径不命中 patterns，安全 no-op
-      let matched = if interval_ms_of(rule) > 0L {
-        true
-      } else {
-        @rule.dispatch([rule], fe).length() > 0
-      }
+      // 触发判定走单一真源 rule_responds_to_event：interval 合成事件直达
+      // 守卫/动作（无文件语义），**文件事件始终走完整 Layer1/Layer2 匹配**。
+      // 旧实现按「live 规则是否含 interval 条目」就判 true —— 混合规则
+      //（USAGE §3 明确允许 `interval:<ms>` 与文件事件混用）于是对任意
+      // 文件事件绕过事件类型/patterns/exclude/condition，把动作作用到
+      // 与规则无关的路径上。
+      let matched = rule_responds_to_event(rule, fe)
       if matched {
         // 守卫门（schema v1.1）：执行前环境准入，通过才执行 actions
         let proceed = match rule.guard_spec {
@@ -418,6 +422,23 @@ pub fn interval_ms_of(rule : @config.Rule) -> Int64 {
     }
   }
   0L
+}
+
+///|
+/// 单条规则是否应响应该事件（触发判定的**单一真源**，纯函数可单测）
+///
+/// - interval 合成事件（`EventType::Interval`，来自 `@rx.interval` 定时泵）：
+///   只有声明了 `interval:<ms>` 条目的规则响应；它没有文件语义（路径为空），
+///   直达守卫/动作。
+/// - 文件事件：**始终**走完整 Layer1/Layer2 匹配（事件类型 + patterns +
+///   exclude + condition）。不得因为规则同时声明了 interval 条目就绕过匹配——
+///   混合规则（USAGE §3 允许 `interval:<ms>` 与文件事件混用）在旧实现里
+///   会对任意文件事件判 true，把动作作用到与 patterns 无关的路径上。
+pub fn rule_responds_to_event(rule : @config.Rule, ev : @watch.FsEvent) -> Bool {
+  if ev.event_type == @config.EventType::Interval {
+    return interval_ms_of(rule) > 0L
+  }
+  @rule.dispatch([rule], ev).length() > 0
 }
 
 ///|

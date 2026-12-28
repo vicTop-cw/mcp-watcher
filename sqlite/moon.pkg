@@ -9,7 +9,8 @@ import {
 
 options(
   // unused_package(0029) 由工具链在「跨目标导入差异 / async 语法支撑包」场景系统性误报，此处抑制。
-  warnings: "-0029",
+  // pub_struct_all_private(0102)：Database/Statement 由跨包持有，字段保持私有封装。
+  warnings: "-0029-0102",
   targets: { "sqlite_js.mbt": [ "js" ] },
   "native-stub": [ "stub.c" ],
 )

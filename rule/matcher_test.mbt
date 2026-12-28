@@ -55,6 +55,14 @@ test "两层匹配：事件类型不符则不命中" {
 }
 
 ///|
+/// BUG-15：schema 文档口径的 "*" 与 "all" 同为通配（此前 "*" 只被解析层拒收）
+test "两层匹配：\"*\" 事件类型通配（与 all 等价）" {
+  let rule = mk_rule("r1", ["*"], ["*.tmp"], [], None)
+  let ev = mk_event(@config.EventType::Delete, "C:/tmp/x.tmp", 10)
+  assert_true(@rule.matches_event(rule, ev))
+}
+
+///|
 test "两层匹配：all 事件类型通配" {
   let rule = mk_rule("r1", ["all"], ["*.tmp"], [], None)
   let ev = mk_event(@config.EventType::Delete, "C:/tmp/x.tmp", 10)

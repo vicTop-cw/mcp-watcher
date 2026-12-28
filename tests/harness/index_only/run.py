@@ -15,7 +15,8 @@ e2e 覆盖（仅单测 + 手工验证）。本场景证明「无规则触发、�
     ① keyword 命中顶层文件 alpha.md / beta.md
     ② keyword 命中递归子目录 deep/nested/gamma.md（recursive=true）
     ③ 配置 exclude（**/*.log）的 skipme.log 未入库（--ext log 无命中）
-    ④ --format jsonl 输出可解析、字段完整
+     ④ --format jsonl 输出可解析、字段完整（**每行**都必须是 JSON，不允许
+        混入「命中：N 条」统计行——那曾迫使本脚本逐行 try-parse 跳过脏行）
     ⑤ 守护运行期间 search 只读并发不冲突（WAL + busy_timeout）
 
 用法：python tests/harness/index_only/run.py [--bin <main.exe>] [--keep]
@@ -33,6 +34,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent.parent.parent  # tests/harness/index_only → 仓库根
 HARD_TIMEOUT_S = 60
+
+# Windows 控制台常见 GBK(cp936)：直接 print 中文/符号会 UnicodeEncodeError，
+# 子进程输出按 locale 解码也会炸（2026-12-17 巡检实测）。统一切 UTF-8。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def fail(msg: str):
@@ -104,6 +111,7 @@ def main():
 
     def mw(*a, expect_rc=0, **kw):
         r = subprocess.run([str(bin_path), *a], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace",
                            env=env, cwd=str(PROJ), **kw)
         out = (r.stdout or "") + (r.stderr or "")
         print(f"[mw] {' '.join(a)}  rc={r.returncode}\n{out.strip()[:500]}")
@@ -136,6 +144,7 @@ def main():
     def indexed_all():
         r = subprocess.run([str(bin_path), "search", str(wd), "--limit", "100",
                             "--format", "jsonl"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace",
                            env=env, cwd=str(PROJ))
         if r.returncode != 0:
             return None
@@ -147,7 +156,9 @@ def main():
             try:
                 rows.append(json.loads(line))
             except json.JSONDecodeError:
-                continue  # 尾部 "命中：N 条" 等非 JSON 行
+                # jsonl 契约（2026-12-17 修复）：每行必须是一条 JSON，
+                # 统计行只允许出现在 text 模式。这里不再静默跳过脏行。
+                fail(f"--format jsonl 输出了非 JSON 行: {line!r}")
         paths = {row.get("path", "").replace("\\", "/") for row in rows}
         ok = (str(wd / "alpha.md").replace("\\", "/") in paths
               and str(wd / "beta.md").replace("\\", "/") in paths

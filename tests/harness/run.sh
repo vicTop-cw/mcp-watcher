@@ -21,6 +21,10 @@ for cand in "${PROJECT_DIR}/_build" "${WORK_DIR}/_build"; do
   if [ -n "${hit}" ]; then BIN="${hit}"; break; fi
 done
 
+# BUG-11 回归锁：harness 里 text=True 的子进程调用必须显式 encoding=utf-8，
+# 否则 GBK 控制台按 locale 解码 UTF-8 输出会在 reader 线程抛 UnicodeDecodeError。
+python3 "${SCRIPT_DIR}/guard_harness_encoding.py" || exit 1
+
 SCENARIO="${1:-basic}"
 WATCH_DIR="${SCRIPT_DIR}/.watch"
 SCENARIO_FILE="${SCRIPT_DIR}/scenarios/${SCENARIO}.json"

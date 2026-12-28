@@ -38,11 +38,17 @@ If Not fso.FileExists(exe) Then
   WScript.Quit 1
 End If
 
+' The debug native build needs sqlite3.dll on PATH.
+Dim procEnv
+Set procEnv = sh.Environment("PROCESS")
+procEnv("PATH") = "E:\IDEProjects\AI\mcp-watcher\sqlite\vendor;" & procEnv("PATH")
+
 Dim dirs(2)
 dirs(0) = "E:\IDEProjects\AI"
 dirs(1) = "D:\work\clip"
-' WeChat source root (ChrW keeps this VBS pure ASCII under GBK).
-dirs(2) = "D:\" & ChrW(&H5FAE) & ChrW(&H4FE1) & ChrW(&H804A) & ChrW(&H5929) & ChrW(&H8BB0) & ChrW(&H5F55) & "\xwechat_files\cw271390645_1040\msg\file\2026-12"
+' WeChat file root; watcher recurses into the newest YYYY-MM directory.
+' ChrW keeps this VBS pure ASCII under GBK.
+dirs(2) = "D:\" & ChrW(&H5FAE) & ChrW(&H4FE1) & ChrW(&H804A) & ChrW(&H5929) & ChrW(&H8BB0) & ChrW(&H5F55) & "\xwechat_files\cw271390645_1040\msg\file"
 
 Dim failures
 failures = 0

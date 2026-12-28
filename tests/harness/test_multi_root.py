@@ -45,6 +45,8 @@ def multi_root_run():
         cwd=str(PROJECT_DIR),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=E2E_TIMEOUT_SEC,
     )
     tail = (proc.stdout + "\n" + proc.stderr)[-4000:]
