@@ -14,6 +14,10 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/async/process",
+  // 仅供 white-box 测试（rebuild_wbtest.mbt 的临时目录夹具）。
+  // 工具链的 unused_package(0029) 不统计 `_wbtest.mbt` 里的使用 → 系统性误报，
+  // 与 action/index/scheduler/util/watch/tests-probe 同款抑制。
+  "moonbitlang/async/fs",
 }
 
 pkgtype(kind: "executable")
@@ -24,6 +28,9 @@ pkgtype(kind: "executable")
 supported_targets = "native"
 
 options(
+  // unused_package(0029) 由工具链在「仅测试文件使用」场景系统性误报（见上方
+  // async/fs 注释），此处抑制。其余告警仍全部启用。
+  warnings: "-0029",
   // 最终可执行文件直接链接 sqlite 导入库（MoonBit 不跨包传播 link flags）
   link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
   "allow-experimental-packages": [ "moonbitlang/core/async" ],

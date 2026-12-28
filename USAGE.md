@@ -100,11 +100,15 @@ moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 |---|---|---|---|
 | `index.enabled` | bool | false | 是否开启索引；关闭时 `search` 不可用 |
 | `index.db_path` | string | "" | SQLite 库绝对路径；空 = `<watch_dir>/.mcp-watch-index.db`；不得指向系统目录（fail-closed） |
-| `index.include` | array\<string\> | [] | glob 白名单，空 = 不限 |
+| `index.include` | array\<string\> | [] | glob 白名单，空 = 不限。**只筛文件**：目录始终入索引并下钻（否则 `["**/*.md"]` 这类文件型模式会把整棵子目录剪掉，子目录里的文件静默不入索引）；模式按完整相对路径分段匹配，跨目录请用 `**/` |
 | `index.exclude` | array\<string\> | [] | glob 黑名单，与内置排除取并集（防自噬：db 文件与 `.mcp-watcher-trash` 自动排除） |
 | `index.embed` | object | {enabled:false,model:""} | 向量召回 P1 占位：P0 仅解析不生效，`get_embedding` 当前恒空。**当前不是向量数据库**，仅是 FTS5 元数据 + 关键词检索 |
 
-> 重要：当前索引是 **FTS5 全文/元数据检索**，不是向量相似度检索。关键词检索采用 FTS5 MATCH + `path LIKE` 兜底（并集去重，缓解 CJK 分词局限），过滤条件 type/ext/size/mtime 为 AND 组合。向量召回（embedding 列）为 P1 扩展位，未实现。
+> index 段**严格解析（fail-closed）**：除上表字段外的未知键（例如把 `exclude` 拼成 `excludes`）、类型不符（`"enabled": "true"`、`"exclude": "*.log"`、`include` 里混入非字符串）都会在配置校验阶段直接报错，不会被静默忽略——拼错排除规则导致索引吃进整棵无关目录，比报错更难被发现。`"index": null` 与缺省同义（不启用索引）。
+
+> 规则/动作段同样 **fail-closed**：`guard` / `acceptance` 必须是 JSON 对象（写成字符串或漏花括号会报 schema 错，不会静默关闭安全门/验收门）；`action.argv` 必须是字符串数组（含非字符串元素或写成字符串都报错，不会静默丢参数）；顶层 `rules` 必须是数组（漏方括号报错，不会让全部规则无声消失）。显式 `null` 的 `guard` / `acceptance` 等价缺省。
+
+> 重要：当前索引是 **FTS5 全文/元数据检索**，不是向量相似度检索。关键词检索采用 FTS5 MATCH + `path LIKE` 兜底（并集去重，缓解 CJK 分词局限），过滤条件 type/ext/size/mtime 为 AND 组合。关键词里的 `%` / `_` / `\` 按**字面**匹配（LIKE 模式已转义 + `ESCAPE '\'`），不是 SQL 通配符。向量召回（embedding 列）为 P1 扩展位，未实现。
 
 ### 3.3 Rule 字段
 
@@ -114,7 +118,7 @@ moon run cmd/main -- run --rules .mcp-watch.json --watch-dir .
 | `events` | array\<string\> | 文件事件 `create` / `modify` / `delete` / `rename` / `attrib` / `all`；或 interval 触发源 `interval:<ms>`（EP-03b，最小 1000ms，走真实时钟定时发射，可与其他事件类型混用） |
 | `patterns` | array\<string\> | glob 模式（如 `*.tmp`、`**/*.log`） |
 | `exclude` | array\<string\> | 排除模式，**优先于** patterns 匹配 |
-| `condition` | object? | 条件（**单数**；fail-closed：未知字段/未知 kind 一律报 schema 错）。原子 kind：`name_contains`（可用）、`size_gt`（⚠️ 事件不携带 size，当前恒不匹配，见 §3.3）；组合器：`all` / `any` / `not`（`expr` 为子条件 JSON 串） |
+| `condition` | object? | 条件（**单数**；fail-closed：未知字段/未知 kind 一律报 schema 错）。原子 kind：`name_contains`（可用）、`size_gt`（⚠️ 事件不携带 size，当前恒不匹配，见 §3.3）；组合器：`all` / `any` / `not`（`expr` 为子条件 JSON 串）。**组合器的 `expr` 形状也 fail-closed**：`all`/`any` 必须是子条件 JSON **数组**（非空），`not` 必须是单个子条件 JSON **对象**，非法 JSON / 形状不符一律报 schema 错（旧实现静默当空组合，`all` 退化为恒真 ⇒ 过滤条件消失） |
 | `priority` | int | 优先级，数值大者先执行（`from_priority` 映射 Critical/High/Medium/Low/Debug） |
 | `stop_after` | bool | once 语义：命中一次后本规则退场 |
 | `guard` | object? | 守卫门配置（§5.1），动作执行前准入 |
@@ -255,13 +259,15 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | 参数 | 说明 |
 |---|---|
 | `--keyword <kw>` | 关键词（FTS5 MATCH + `path LIKE` 兜底，并集去重） |
-| `--type <file\|dir>` | 节点类型过滤 |
-| `--ext <ext>` | 扩展名（小写、不含点） |
-| `--min-size` / `--max-size` | 字节大小区间 |
-| `--mtime-after` / `--mtime-before` | mtime 区间（**秒级 Unix 时间戳**，如 `1795790000`；与 `index/fs_stub.c` 的 FILETIME→Unix 秒换算一致） |
-| `--limit <n>` | 返回条数（<=0 不限） |
-| `--format <text\|jsonl>` | 输出格式 |
+| `--type <file\|dir>` | 节点类型过滤；**只接受 `file` / `dir`**，其他值（含拼错）报参数错误并退出 1 |
+| `--ext <ext>` | 扩展名；归一为小写、去前导点（`--ext .MD` 等价 `md`，且索引列本就是小写无点）。只有点（`.`）会退化成「不过滤」，故直接报参数错误 |
+| `--min-size` / `--max-size` | 字节大小区间；取值必须是整数，写错（如 `kb`）或末尾缺取值报参数错误并退出 1 |
+| `--mtime-after` / `--mtime-before` | mtime 区间（**秒级 Unix 时间戳**，如 `1795790000`；与 `index/fs_stub.c` 的 FILETIME→Unix 秒换算一致）；取值必须是整数，写错报参数错误并退出 1 |
+| `--limit <n>` | 返回条数（<=0 不限）；取值必须是整数，写错报参数错误并退出 1 |
+| `--format <text\|jsonl>` | 输出格式：`text` = 表格 + `命中：N 条` 统计行；`jsonl` = **每行一条 JSON，不含统计行**（可直接交给 `jq` / `while read`）。**只接受这两个值**，其他值（如 `json`）报参数错误并退出 1（不再静默按 text 输出） |
 | `--db <path>` | 显式指定索引库（优先于配置 db_path） |
+
+> 数值类旗标（`--min-size` / `--max-size` / `--mtime-after` / `--mtime-before` / `--limit`，以及守护侧的 `--stop-after` / `--debounce-ms`）**整体 fail-closed**：取值非整数或末尾缺取值，一律打印 `✗ 参数错误：…` 并退出 1，不再静默退回默认值（旧实现 `--limit abc` 会按默认 100 条返回、`--min-size abc` 会退化成不过滤，退出码仍是 0）。
 
 ### 4.8 rebuild — 索引全量重建（native，带备份回滚点）
 
@@ -270,6 +276,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 ```
 
 - `watch_dir` 是**位置参数**（必填），配置从 `<watch_dir>/.mcp-watch.json` 读取；
+- `--db <path>` 显式指定要重建的库（优先于配置 `index.db_path`），**备份与重建都作用于该库**；
 - 先把旧库及其 `-wal`/`-shm` 伴生文件备份为 `.bak`，再全量重建；失败时可用 `.bak` 回滚；
 - 守护进程运行中拒绝重建（pid 身份校验，避免与增量写并发）；
 - 库损坏的推荐恢复路径就是本命令（不再需要手工删库）。
@@ -377,7 +384,7 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 - 双进程集成测试物料：`tests/harness/README.md`、`tests/harness/server_contract.md`
 - 申报材料：`competition/项目申报书.md`
 
-## 8. 门禁读数（2026-12-02 本机实测，ARCH-03/04·OPS-05/06·ARCH-01·OPS-12 修复批次）
+## 8. 门禁读数（2026-12-19 本轮实测，数值旗标 fail-closed 巡检批次）
 
 > 历史读数不引述为当前值。完整实测记录见 `reports/2026-12-01-mvp-remediation/02-gate-readings.md`。
 
@@ -386,12 +393,17 @@ test-mode 参数（对齐 `tests/harness/server_contract.md`）：
 | `moon check --target native --deny-warn` | 0 errors / 0 warnings |
 | `moon check --target js --deny-warn` | 0 errors / 0 warnings |
 | `moon check --target wasm --deny-warn` | 0 errors / 0 warnings |
-| `moon test --target native` | 377 例，failed: 0 |
-| `moon test --target js` | 258 例，failed: 0 |
-| `moon test --target wasm` | 249 例，failed: 0 |
-| `tests/harness/run.sh basic` | `RESULT: PASS` |
-| `tests/harness/run.sh deny` | `RESULT: PASS` |
-| `tests/harness/run.sh multi-root` | `RESULT: PASS` |
-| `python tests/harness/ttl_lifecycle/run.py` | `RESULT: PASS`（真实时钟，TTL 到期自动回收全链路） |
-| `python tests/harness/index_only/run.py` | `RESULT: PASS`（index-only 守护 → 真实建库 → search 命中 / 配置 exclude 生效） |
+| `moon test --target native` | 429 例，failed: 0 |
+| `moon test --target js` | 290 例，failed: 0 |
+| `moon test --target wasm` | 281 例，failed: 0 |
+| `moon build --target js` | 退出码 0 |
+| `moon fmt --check` | `exit 0` |
+| `moon build --target native --target-dir temp/_build cmd/main` | 成功（本轮仓外 `_build` 被运行中守护占用，改用仓内 target-dir 构建并跑通 start/status/search/stop + 增量探针 e2e；`temp/` 跑完清理） |
+| `tests/harness/run.sh basic` | `RESULT: PASS`（上一批实测；本轮未重跑——harness 重建的 `main.exe` 目标被仓外运行中守护占用） |
+| `tests/harness/run.sh deny` | `RESULT: PASS`（上一批实测，同上） |
+| `tests/harness/run.sh multi-root` | `RESULT: PASS`（上一批实测，同上） |
+| `python tests/harness/ttl_lifecycle/run.py` | `RESULT: PASS`（真实时钟，TTL 到期自动回收全链路；上一批实测） |
+| `python tests/harness/index_only/run.py` | `RESULT: PASS`（index-only 守护 → 真实建库 → search 命中 / 配置 exclude 生效；上一批实测） |
+| `python tests/harness/invalid_recycle/run.py` | `RESULT: PASS`（验收失败 → product.invalid → trash 回收；上一批实测） |
+| `python tests/harness/guard_harness_encoding.py` | `PASS`（harness 子进程 text=True 均显式 UTF-8；run.sh 首步强制执行） |
 | `moon test --target wasm-gc` | 编译失败（RX-MBT fs_* 未绑定，依赖侧缺口） |

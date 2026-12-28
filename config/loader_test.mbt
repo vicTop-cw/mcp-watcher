@@ -833,3 +833,385 @@ test "index_only: 空 rules 且无 index 仍拒绝" {
     Err(e) => assert_true(e.contains("至少需要一条规则"))
   }
 }
+
+// ============================================================================
+// index 段 fail-closed 回归（本次巡检修复）
+//
+// 旧实现用 jbool/jstr/jstr_array 宽松取值：「键存在但类型错」与「键缺失」
+// 都返回 None / 空数组 → 拼错键（excludes）或漏写方括号（"exclude": "*.log"）
+// 会静默变成「无排除规则」，"enabled": "true" 会静默按 false 处理（索引从不
+// 启动）。以下用例先红后绿，钉住「畸形 index 段必须报 schema 错」。
+// ============================================================================
+
+///|
+test "fail_closed: index 未知字段报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":true,\"excludes\":[\"*.log\"]}}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("index 未知字段必须报错")
+    Err(e) =>
+      assert_true(e.contains("index 含未知字段") && e.contains("excludes"))
+  }
+}
+
+///|
+test "fail_closed: index.enabled 非布尔值报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":\"true\"}}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("index.enabled 类型错必须报错")
+    Err(e) => assert_true(e.contains("index.enabled 必须是布尔值"))
+  }
+}
+
+///|
+test "fail_closed: index.exclude 非数组报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":true,\"exclude\":\"*.log\"}}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("index.exclude 类型错必须报错")
+    Err(e) => assert_true(e.contains("index.exclude 必须是字符串数组"))
+  }
+}
+
+///|
+test "fail_closed: index.include 元素非字符串报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":true,\"include\":[\"*.md\",1]}}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("index.include 元素类型错必须报错")
+    Err(e) =>
+      assert_true(e.contains("index.include 的元素必须是字符串"))
+  }
+}
+
+///|
+test "fail_closed: index.embed 未知字段报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[],\"index\":{\"enabled\":true,\"embed\":{\"enabled\":true,\"modle\":\"x\"}}}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("index.embed 未知字段必须报错")
+    Err(e) =>
+      assert_true(
+        e.contains("index.embed 含未知字段") && e.contains("modle"),
+      )
+  }
+}
+
+///|
+test "index: 显式 null 段按缺省关闭处理（兼容既有配置，零回归）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}],\"index\":null}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) => assert_false(cfg.index.enabled)
+    Err(e) => abort("index:null 应被接受，实际报错: " + e)
+  }
+}
+
+// ============================================================================
+// BUG-14 · 配置剩余宽松通道的 fail-closed 收口（本次巡检修复）
+//
+// index 段已在 BUG-12 收口，但 rule.events/patterns/exclude、顶层
+// allowed_programs/extensions、logging 段、以及数值/布尔标量仍走宽松取值：
+// 漏方括号、引号包数字、拼错键都会被静默当成「缺省」，配置校验全绿而行为
+// 与用户意图相反。以下用例钉住「畸形配置必须报 schema 错」。
+// ============================================================================
+
+///|
+test "fail_closed: rule.exclude 写成字符串报 schema 错（不再静默变空排除）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"exclude\":\"*.log\",\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "exclude 写成字符串必须报错，实际 exclude 长度=" +
+        cfg.rules[0].exclude.length().to_string(),
+      )
+    Err(e) =>
+      assert_true(
+        e.contains("exclude") && e.contains("必须是字符串数组"),
+      )
+  }
+}
+
+///|
+test "fail_closed: rule.events 写成字符串报类型错（而非误导的缺少 events）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":\"create\",\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("events 写成字符串必须报错")
+    Err(e) => assert_true(e.contains("events 必须是字符串数组"))
+  }
+}
+
+///|
+test "fail_closed: allowed_programs 写成字符串报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"allowed_programs\":\"echo\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("allowed_programs 写成字符串必须报错")
+    Err(e) =>
+      assert_true(e.contains("allowed_programs 必须是字符串数组"))
+  }
+}
+
+///|
+test "fail_closed: logging.enabled 引号包布尔报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"logging\":{\"enabled\":\"false\"},\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "logging.enabled 非布尔值必须报错，实际 enabled=" +
+        cfg.logging.enabled.to_string(),
+      )
+    Err(e) => assert_true(e.contains("logging.enabled 必须是布尔值"))
+  }
+}
+
+///|
+test "fail_closed: logging 未知字段报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"logging\":{\"enable\":false},\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("logging 未知字段必须报错")
+    Err(e) =>
+      assert_true(e.contains("logging 含未知字段") && e.contains("enable"))
+  }
+}
+
+///|
+test "fail_closed: debounce_ms 引号包数字报 schema 错" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"debounce_ms\":\"100\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "debounce_ms 非数字必须报错，实际值=" +
+        cfg.debounce_ms.to_string(),
+      )
+    Err(e) => assert_true(e.contains("debounce_ms 必须是整数"))
+  }
+}
+
+///|
+test "fail_closed: action.ttl 引号包数字报 schema 错（TTL 不再静默不登记）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"allowed_programs\":[\"echo\"],\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"ttl\":\"30\"}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("ttl 非数字必须报错")
+    Err(e) => assert_true(e.contains("动作 ttl 必须是整数"))
+  }
+}
+
+///|
+/// BUG-15：schema 文档把「全部事件」写成 "*"，实现只收 "all"。
+/// 现在两者等价（同一语义），文档与实现对齐。
+test "events: '*' 与 'all' 等价（schema 文档口径）" {
+  let star = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"*\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  let all = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"all\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match (@config.Config::from_json(star), @config.Config::from_json(all)) {
+    (Ok(a), Ok(b)) => {
+      // 原始条目按配置原样保留（"*" / "all"），二者语义等价由
+      // EventType::from_string / rule.matches_event 统一解释
+      assert_eq(a.rules[0].events.length(), 1)
+      assert_eq(b.rules[0].events.length(), 1)
+      assert_true(a.rules[0].events[0] == "*")
+      assert_true(b.rules[0].events[0] == "all")
+    }
+    (Err(e), _) => abort("events:['*'] 应被接受，实际报错: " + e)
+    (_, Err(e)) => abort("events:['all'] 应被接受，实际报错: " + e)
+  }
+}
+
+// ============================================================================
+// BUG-13/14/15 · 权限/验收门与命令参数的 fail-closed 收口（T0r5 巡检）
+//
+// parse_guard / parse_acceptance 旧实现对「键存在但不是 JSON 对象」落
+// `_ => Ok(None)`，与「键缺失」一视同仁：`"guard": "test -f x"`（漏花括号）
+// 会把守卫门静默关掉、`"acceptance": "..."` 会把验收门静默关掉——本应被
+// 拦下的命令照常执行，配置校验却一路绿灯。action.argv 同理：非字符串元素
+// 被静默丢弃、非数组静默当作缺省；顶层 rules 非数组也被静默忽略。以下用例
+// 钉住「畸形配置必须报 schema 错」。
+// ============================================================================
+
+///|
+test "fail_closed: guard 写成字符串报 schema 错（守卫门不得静默关闭）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"allowed_programs\":[\"echo\",\"test\"],\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"guard\":\"test -f x\",\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "guard 写成字符串必须报错，实际 guard_spec 是否为空=" +
+        (cfg.rules[0].guard_spec is None).to_string(),
+      )
+    Err(e) => assert_true(e.contains("guard 必须是 JSON 对象"))
+  }
+}
+
+///|
+test "fail_closed: acceptance 写成字符串报 schema 错（验收门不得静默关闭）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"acceptance\":\"stdout_contains DONE\"}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "acceptance 写成字符串必须报错，实际 acceptance 是否为空=" +
+        (cfg.rules[0].actions[0].acceptance is None).to_string(),
+      )
+    Err(e) => assert_true(e.contains("acceptance 必须是 JSON 对象"))
+  }
+}
+
+///|
+test "fail_closed: guard/acceptance 显式 null 等价缺省（零回归）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"allowed_programs\":[\"echo\"],\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"guard\":null,\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"],\"acceptance\":null}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) => {
+      assert_true(cfg.rules[0].guard_spec is None)
+      assert_true(cfg.rules[0].actions[0].acceptance is None)
+    }
+    Err(e) =>
+      abort("guard/acceptance 显式 null 应等价缺省，实际报错: " + e)
+  }
+}
+
+///|
+test "fail_closed: action.argv 非字符串元素报 schema 错（不再静默丢弃）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",42]}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "argv 含非字符串元素必须报错，实际 argv 长度=" +
+        cfg.rules[0].actions[0].argv.unwrap().length().to_string(),
+      )
+    Err(e) => assert_true(e.contains("argv") && e.contains("字符串"))
+  }
+}
+
+///|
+test "fail_closed: action.argv 非数组报 schema 错（不再静默当作缺省）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"actions\":[{\"kind\":\"command\",\"argv\":\"echo hi\"}]}]}"
+  match @config.Config::from_json(json) {
+    Ok(_) => abort("argv 非数组必须报错")
+    Err(e) => assert_true(e.contains("argv 必须是字符串数组"))
+  }
+}
+
+///|
+/// 构造只带一条规则的最小配置：condition 段由调用方以 JSON 片段注入。
+/// 用于把「组合条件 expr 形状/合法性」的 fail-closed 断言写短。
+fn cfg_with_condition(condition_json : String) -> String {
+  "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"rules\":[{\"id\":\"r\",\"events\":[\"create\"],\"patterns\":[\"**/*\"],\"condition\":" +
+  condition_json +
+  ",\"actions\":[{\"kind\":\"command\",\"argv\":[\"echo\",\"hi\"]}]}]}"
+}
+
+///|
+/// 组合条件 expr 形状必须与 kind 匹配：all/any 要数组，not 要对象。
+///
+/// 旧实现把「形状不符」直接放行（validate_condition_expr 的 `_ => Ok(())`），
+/// 运行期 compile_condition 把对象当空数组 → all_of([]) 恒真 ⇒ 过滤条件
+/// **静默消失**，规则退化为作用于全部文件（fail-open 链的最后一环）。
+test "fail_closed: all/any 的 expr 非数组报 schema 错（不得退化为恒真）" {
+  let as_object = "{\"kind\":\"all\",\"expr\":\"{\\\"kind\\\":\\\"name_contains\\\",\\\"expr\\\":\\\".tmp\\\"}\"}"
+  match @config.Config::from_json(cfg_with_condition(as_object)) {
+    Ok(cfg) =>
+      abort(
+        "all 的 expr 写成对象必须报错，实际条件 kind=" +
+        cfg.rules[0].condition.unwrap().kind,
+      )
+    Err(e) => assert_true(e.contains("all") && e.contains("数组"))
+  }
+  let any_plain = "{\"kind\":\"any\",\"expr\":\".tmp\"}"
+  match @config.Config::from_json(cfg_with_condition(any_plain)) {
+    Ok(_) => abort("any 的 expr 写成裸字符串必须报错")
+    // 裸字符串不是合法 JSON 数组：报「不是合法 JSON」或「必须是 JSON 数组」均可
+    Err(e) => assert_true(e.contains("组合条件 any"))
+  }
+}
+
+///|
+test "fail_closed: not 的 expr 非对象报 schema 错（不得静默全阻断）" {
+  let as_array = "{\"kind\":\"not\",\"expr\":\"[{\\\"kind\\\":\\\"name_contains\\\",\\\"expr\\\":\\\".tmp\\\"}]\"}"
+  match @config.Config::from_json(cfg_with_condition(as_array)) {
+    Ok(_) => abort("not 的 expr 写成数组必须报错")
+    Err(e) => assert_true(e.contains("not") && e.contains("对象"))
+  }
+}
+
+///|
+test "fail_closed: 组合条件 expr 非法 JSON 报 schema 错（不再静默空组合）" {
+  let bad = "{\"kind\":\"all\",\"expr\":\"not-json\"}"
+  match @config.Config::from_json(cfg_with_condition(bad)) {
+    Ok(_) => abort("all 的 expr 非法 JSON 必须报错")
+    Err(e) => assert_true(e.contains("all") && e.contains("JSON"))
+  }
+}
+
+///|
+test "fail_closed: 嵌套组合条件的 expr 形状同样递归校验" {
+  // all 的子条件是 any，而 any 的 expr 写成了对象 → 必须报错（递归 fail-closed）
+  let nested = "{\"kind\":\"all\",\"expr\":\"[{\\\"kind\\\":\\\"any\\\",\\\"expr\\\":\\\"{}\\\"}]\"}"
+  match @config.Config::from_json(cfg_with_condition(nested)) {
+    Ok(_) => abort("嵌套 any 的 expr 形状不符必须报错")
+    Err(e) => assert_true(e.contains("any") && e.contains("数组"))
+  }
+}
+
+///|
+test "零回归: 合法组合条件仍通过（all 数组 / not 对象）" {
+  let ok_all = "{\"kind\":\"all\",\"expr\":\"[{\\\"kind\\\":\\\"size_gt\\\",\\\"expr\\\":\\\"100\\\"}]\"}"
+  match @config.Config::from_json(cfg_with_condition(ok_all)) {
+    Ok(cfg) => assert_eq(cfg.rules[0].condition.unwrap().kind, "all")
+    Err(e) => abort("合法 all 条件不应报错: " + e)
+  }
+  let ok_not = "{\"kind\":\"not\",\"expr\":\"{\\\"kind\\\":\\\"name_contains\\\",\\\"expr\\\":\\\".bak\\\"}\"}"
+  match @config.Config::from_json(cfg_with_condition(ok_not)) {
+    Ok(cfg) => assert_eq(cfg.rules[0].condition.unwrap().kind, "not")
+    Err(e) => abort("合法 not 条件不应报错: " + e)
+  }
+}
+
+///|
+test "fail_closed: 顶层 rules 非数组报 schema 错（index-only 下不得静默丢规则）" {
+  let json = "{\"schema_version\":1,\"watch_id\":\"t\",\"watch_dir\":\".\",\"index\":{\"enabled\":true},\"rules\":{\"id\":\"r\"}}"
+  match @config.Config::from_json(json) {
+    Ok(cfg) =>
+      abort(
+        "rules 非数组必须报错，实际规则数=" +
+        cfg.rules.length().to_string(),
+      )
+    Err(e) => assert_true(e.contains("rules 必须是数组"))
+  }
+}
+
+///|
+/// 回归锁：`validate(cfg)` 对编程构造的空 guard.argv 不得越界崩溃。
+///
+/// 旧实现白名单校验里直接 `g.argv[0]` —— GuardSpec 是 pub(all) 结构，跳过
+/// 文本解析（parse_guard 要求非空）直接构造配置时（测试 / 嵌入方 / 未来
+/// API）会让**校验阶段** abort，把一个可报告的配置问题放大成进程崩溃。
+test "validate: guard.argv 为空时不崩溃（越界防御）" {
+  let g : @config.GuardSpec = { argv: [], on_fail: "skip", }
+  let action = @config.ActionSpec::new(
+    "command",
+    Some(["cmd", "/c", "echo", "x"]),
+    None,
+    None,
+    None,
+  )
+  let rule = @config.Rule::new(
+    "g0",
+    ["create"],
+    ["*.tmp"],
+    [],
+    None,
+    [action],
+    false,
+    0,
+    Some(g),
+  )
+  let cfg : @config.Config = {
+    schema_version: 1,
+    watch_id: "t",
+    watch_dir: ".",
+    recursive: true,
+    debounce_ms: 0,
+    rules: [rule],
+    allowed_programs: [],
+    logging: { enabled: false, log_dir: "", log_file: "mcp-watcher.log", },
+    extensions: [],
+    index: @config.IndexConfig::new(),
+  }
+  // 校验照常返回（不 abort）；白名单为空 → 只会是成功 + 警告
+  match @config.validate(cfg) {
+    Ok(_) => ()
+    Err(e) => assert_true(!e.contains("panic"))
+  }
+}

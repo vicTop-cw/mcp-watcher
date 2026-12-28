@@ -56,7 +56,12 @@ pub fn should_skip(
     }
   }
   // include 白名单（非空时，path 或 rel 至少命中一个）
-  if cfg.include_glob.length() > 0 {
+  //
+  // 只对**文件**生效：目录必须始终入索引并下钻。否则 `include: ["*.md"]`
+  // 这类只针对文件的模式连目录一起拒绝 → walk 阶段整棵子树被剪掉
+  // （子目录里的 .md 一个都进不了索引，且 `search --type dir` 恒空），
+  // 与 USAGE §3.2.1「glob 白名单」的承诺不符（白名单筛内容，不筛容器）。
+  if !is_dir && cfg.include_glob.length() > 0 {
     let mut hit = false
     for pat in cfg.include_glob {
       if glob_match(pat, path) || glob_match(pat, rel) {

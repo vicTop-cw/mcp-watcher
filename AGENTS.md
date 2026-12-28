@@ -56,16 +56,18 @@ $mw = 'E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe'
 
 | 参数 | 含义 |
 |------|------|
-| `--keyword <kw>` | 匹配 `path` / `rel_path` 子串；空格分隔的多词在 FTS 可用时按 AND 短语处理 |
+| `--keyword <kw>` | 匹配 `path` / `rel_path` 子串；空格分隔的多词在 FTS 可用时按 AND 短语处理；`%` / `_` / `\` 按字面匹配（不作文本通配符） |
 | `--type file\|dir` | 节点类型 |
 | `--ext <ext>` | 扩展名，小写、不含点（`mbt`、`json`、`md`） |
-| `--min-size` / `--max-size` | 字节数区间 |
-| `--mtime-after` / `--mtime-before` | 修改时间，**秒级 Unix 时间戳** |
-| `--limit <n>` | 返回条数上限 |
-| `--format text\|jsonl` | 默认 `text`（`path \| type \| size \| mtime \| ext`） |
+| `--min-size` / `--max-size` | 字节数区间；取值必须是整数，写错即参数错误退出 1 |
+| `--mtime-after` / `--mtime-before` | 修改时间，**秒级 Unix 时间戳**；取值必须是整数，写错即参数错误退出 1 |
+| `--limit <n>` | 返回条数上限（`<=0` 不限）；取值必须是整数，写错即参数错误退出 1 |
+| `--format text\|jsonl` | 默认 `text`（`path \| type \| size \| mtime \| ext` + `命中：N 条`）；`jsonl` 每行一条 JSON，**不含统计行**（可直接管道给 `jq`） |
 | `--db <path>` | 显式指定索引库，覆盖配置 |
 
 退出码：`0` 成功 / `1` 参数或配置错误 / `2` 索引未启用或库不存在。
+
+> 参数口径整体 fail-closed：`--type` / `--format` 白名单校验，`--ext` 归一（去前导点 + 小写），数值类旗标（`--min-size` / `--max-size` / `--mtime-*` / `--limit`，含守护侧 `--stop-after` / `--debounce-ms`）取值非整数或末尾缺值一律 `✗ 参数错误` 退出 1——不再静默退回默认值（旧行为：`--limit abc` 按 100 条返回、`--min-size abc` 退化成不过滤）。
 
 实测耗时（67 万节点缩放）：`D:\work\clip` 关键词检索约 250 ms；`E:\IDEProjects\AI` 约 2.5 s（关键词走 LIKE 全表扫描，`--ext` / `--type` 等过滤更快）。
 
@@ -140,14 +142,18 @@ Remove-Item 'D:\work\clip\__probe.txt'   # 删除后应命中 0 条
 ```powershell
 cd E:\IDEProjects\AI\mcp-watcher
 moon check --target native --deny-warn;  moon check --target js --deny-warn;  moon check --target wasm --deny-warn   # 三个 0 error 0 warning
-moon test  --target native   # 377 例（需先把 sqlite\vendor 加入 PATH，否则测试进程报 0xc0000135 找不到 sqlite3.dll）
-moon test  --target js       # 258 例（0.1.20261207 实测）
-moon test  --target wasm     # 249 例
+moon test  --target native   # 429 例（需先把 sqlite\vendor 加入 PATH，否则测试进程报 0xc0000135 找不到 sqlite3.dll）
+moon test  --target js       # 290 例（0.1.20261207 实测）
+moon test  --target wasm     # 281 例
 moon fmt --check
 moon build --target native cmd/main   # 产物 _build/native/debug/build/cmd/main/main.exe
+# 仓外 _build 被运行中守护占用（LNK1104）时，改用仓内 target-dir 完成构建与 e2e：
+# moon build --target native --target-dir temp/_build cmd/main   （temp/ 跑完即清）
 bash tests/harness/run.sh basic;  bash tests/harness/run.sh deny;  bash tests/harness/run.sh multi-root
+python tests/harness/guard_harness_encoding.py   # harness 子进程 text=True 必须显式 UTF-8（run.sh 已内置为第一步）
 python tests/harness/ttl_lifecycle/run.py   # TTL 到期自动回收 e2e（真实时钟）
 python tests/harness/index_only/run.py      # index-only 守护 → 建库 → search 命中 e2e
+python tests/harness/invalid_recycle/run.py # 验收失败产物 → product.invalid → trash 回收 e2e
 ```
 
 - 重新构建前先 `stop` 两个守护，否则 `LNK1104: 无法打开 main.exe`（文件被运行中的进程占用）。

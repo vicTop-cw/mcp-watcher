@@ -42,3 +42,33 @@ test "fts_query: 空白 / 空白+引号 → 空短语" {
   assert_true(@index.fts_query("   ") == "\"\"")
   assert_true(@index.fts_query(" \" \" ") == "\"\"")
 }
+
+// ============================================================================
+// like_pattern 契约（本次巡检修复）：关键词里的 % / _ / \ 必须转义，
+//   否则被 SQL LIKE 当通配符——搜 "_" 命中全库、搜 "%" 命中全库，
+//   与「path 子串匹配」承诺不符（search 结果的正确性缺陷）。
+// ============================================================================
+
+///|
+test "like_pattern: 普通关键词 → %kw%" {
+  assert_true(@index.like_pattern("abc") == "%abc%")
+  assert_true(@index.like_pattern("AGENTS.md") == "%AGENTS.md%")
+}
+
+///|
+test "like_pattern: _ 转义为字面下划线" {
+  assert_true(@index.like_pattern("a_b") == "%a\\_b%")
+  assert_true(@index.like_pattern("_") == "%\\_%")
+}
+
+///|
+test "like_pattern: % 转义为字面百分号" {
+  assert_true(@index.like_pattern("100%") == "%100\\%%")
+  assert_true(@index.like_pattern("%") == "%\\%%")
+}
+
+///|
+test "like_pattern: 反斜杠先转义（不二次转义）" {
+  // 输入 `a\b`：反斜杠 → `\\`，得到 `%a\\b%`（4 个模式字符 + 2 个百分号）
+  assert_true(@index.like_pattern("a\\b") == "%a\\\\b%")
+}

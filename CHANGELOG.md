@@ -2,6 +2,285 @@
 
 版本约定：`moon.mod` / `util/version.mbt`（`APP_VERSION`）/ 本文件三处同步。
 
+## Unreleased — 2026-12-19（巡检第四轮：数值旗标 fail-closed / 校验越界 / 排序副作用）
+
+### Fixed
+
+- **`search` 数值旗标解析失败静默降级**（BUG-19）：`--limit` / `--min-size` /
+  `--max-size` / `--mtime-after` / `--mtime-before`（含 `--stop-after` /
+  `--debounce-ms`）全部是 `parse_xx(v) catch { _ => 原值 }`，把「取值写错」与
+  「没写」一视同仁：`--limit abc` 静默按默认 100 条返回、`--min-size abc`
+  静默退化成**不过滤**（把本该过滤掉的行都吐出来）、`--mtime-after abc`
+  静默退回不限时间，末尾缺取值同样静默忽略——四种情形退出码都是 0，与
+  BUG-18 已修的 `--type`/`--format`/`--ext` fail-closed 口径相反。改为：
+  新增 `is_numeric_flag` + `parse_int64_flag` + `parse_int32_flag`，数值旗标
+  统一入口把「缺取值 / 非整数」记进 `CliArgs.arg_errors`，`main` 入口非空即
+  `✗ 参数错误：…` 并退出 1（`--limit <=0 不限` 的文档口径保持不变）。
+  回归锁：`cmd/main/args_parse_wbtest.mbt` 新增 4 例。
+- **`validate_config` 对空 `guard.argv` 越界崩溃**（BUG-20）：白名单校验里
+  直接 `g.argv[0]`，`GuardSpec` 是 `pub(all)` 结构，编程调用方（测试 / 嵌入方）
+  传入空 argv 时**校验阶段** abort（0xC0000409），把可报告的配置问题放大成
+  进程崩溃（运行期 `run_command_action` 本就有空判）。改为先判
+  `g.argv.length() > 0`，空数组降级为配置警告「该守卫无法执行」。
+  回归锁：`config/loader_test.mbt` 新增 1 例。
+- **`attach_rules` 就地重排调用方规则数组**（BUG-21）：`let sorted_rules =
+  rules; sorted_rules.sort_by(...)` —— 数组是引用语义，daemon 传入的
+  `cfg.rules` 被按优先级**原地重排**（订阅挂载后配置顺序已不是配置文件里的
+  那份，对拍/诊断/热重载增量重挂拿到的顺序都不稳定）。改为 `rules.copy()`
+  后再排序（排序语义不变，仅隔离副作用）。回归锁：
+  `scheduler/scheduler_test.mbt` 新增 1 例（调用方顺序不变 + 副本内排序仍生效）。
+
+### Verified（2026-12-19 本轮实测，moon 0.1.20261207）
+
+- `moon fmt --check`：exit 0。
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon test --target native`：**429 / 429 passed**（423 + 本轮 6 例）；
+  `--target js`：290 / 290（288 + 2）；`--target wasm`：281 / 281（279 + 2）。
+  failed 全 0。
+- `moon build --target js`：exit 0。
+- `moon build --target native cmd/main`：默认产物路径仍被仓外运行中守护占用
+  （`LNK1104`），按纪律未去 stop 仓外守护；改用**仓内**
+  `moon build --target native --target-dir temp/_build cmd/main` 成功产出
+  `main.exe`，并用它跑通 `start → status → search → stop` 与增量探针
+  （新建/删除文件 3s 内入库/出库），另验证 `--limit abc` / `--min-size notanumber`
+  实测 `✗ 参数错误` + exit 1（`--limit 20` 正常检索），`temp/` 跑完清理。
+- 变异对照（三处逐一回退旧实现，均实测红后恢复绿）：数值旗标错误路径改
+  `Err(_m) => ()` → cmd/main 白盒 PanicError（0xC0000409）；`g.argv.length() > 0`
+  改 `if true` → config 黑盒 0xc0000409 且点名 `loader_test.mbt:1180`；`rules.copy()`
+  改回 `rules` → `scheduler_test.mbt:483 FAILED: 调用方数组被就地重排`。
+  备份落仓内 `temp/main.mbt.fixed.bak` 等，跑完即删（全程未触碰 %TEMP% / AppData）。
+
+## Unreleased — 2026-12-18（巡检第三轮：cron 步长 / 组合条件 / search 参数 fail-closed）
+
+### Fixed
+
+- **cron `a/n` 单值起点丢步长，静默错排程**（BUG-16）：`cron/cron.mbt
+  parse_field` 只在 `*` 与 `a-b` 两个分支用 `step`，单值分支直接 `out.push(v)`
+  ——`"5/15 * * * *"`（标准 cron = 5,20,35,50 分）实际只命中 **5 分一次/小时**，
+  `"0/20 * * * *"` 只命中整点；配置合法、无任何告警，只是触发时刻整体错位。
+  改为单值起点 + 步长按标准语义展开到字段上界。回归锁：`cron/cron_test.mbt`
+  新增 2 例（`5/15`→[5,20,35,50]、`0/20` next_after 10:00→10:20）——
+  修前实测红（`[5] != [5, 20, 35, 50]` / `11:00 != 10:20`），修后绿。
+- **组合条件 `expr` 形状/合法性不校验，`all` 退化为恒真（过滤条件静默消失）**
+  （BUG-17）：`config/loader.mbt validate_condition_expr` 对「非法 JSON」与
+  「形状与 kind 不符」一律 `Ok(())`，依赖运行期 `compile_condition` 的空组合
+  容错。而 `all_of([])` **恒真** ⇒ `{"kind":"all","expr":"{\"kind\":\"name_contains\"...}"}`
+  （漏方括号）让规则静默作用于**全部文件**；`any`/`not` 形状写错则静默全阻断。
+  改为配置期 fail-closed：expr 必须合法 JSON、`all`/`any` 必须是数组、
+  `not` 必须是对象、数组不得为空，且**递归**校验嵌套组合器的 expr。
+  回归锁：`config/loader_test.mbt` 新增 5 例（all 写对象 / any 写裸串 /
+  not 写数组 / 非法 JSON / 嵌套 any 形状错 + 合法 all/not 零回归）——
+  修前实测红（`false is not true`，配置被接受），修后绿。
+- **`search` 的 `--type` / `--format` / `--ext` 未知值静默降级**（BUG-18）：
+  `--type flie`（拼错）原样绑进 `type = ?` ⇒ 静默 **0 命中**；
+  `--format json` 因非 `"jsonl"` 落 text 分支 ⇒ 机器侧吃到文本表格；
+  `--ext .MD`（带点/大写）与索引列口径不符 ⇒ 恒 0 命中。三者退出码都是 0，
+  与 cmd_search 文档「参数错误 → 1」相反。改为：`--type`/`--format` 白名单
+  校验、`--ext` 归一（去前导点 + 小写，纯点报错），非法一律 `✗ 参数错误`
+  + 退出码 1。回归锁：`cmd/main/search_output_wbtest.mbt` 新增 3 例
+  （validate_search_args 拒绝/放行、normalize_search_ext 归一与纯点报错）。
+
+### Verified（2026-12-18 本轮实测，moon 0.1.20261207）
+
+- `moon fmt --check`：exit 0。
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon test --target native`：**423 / 423 passed**（413 + 本轮新增 10 例）；
+  `--target js`：288 / 288（281 + 7）；`--target wasm`：279 / 279（272 + 7）。
+  failed 全 0。
+- `moon build --target js`：exit 0。
+- `moon build --target native cmd/main`：本轮**未过**——链接阶段报
+  `LNK1104: 无法打开 main.exe`，该文件被一个正在运行的守护进程（pid 59740）
+  占用；按纪律「只在本仓内操作」未去 stop 仓外 watch_dir 的守护，故本轮不
+  停守护、不产出新 native 可执行文件（测试与 fmt 门禁不受影响）。
+- 变异对照备份落仓内 `temp/loader.mbt.pre-bug17.bak` / `temp/cron.mbt.fixed.bak`，
+  跑完即删（全程未触碰 %TEMP% / AppData）。
+
+## Unreleased — 2026-12-18（巡检：权限/验收门与命令参数 fail-closed 收口 · T0r5）
+
+### Fixed
+
+- **`guard` / `acceptance` 非对象被静默忽略，安全门 fail-open**（BUG-13）：
+  `config/loader.mbt parse_guard` / `parse_acceptance` 末尾均为 `_ => Ok(None)`，
+  把「键存在但不是 JSON 对象」与「键缺失」一视同仁。`"guard": "test -f x"`
+  （漏花括号）会让守卫门静默关闭、规则在未做环境准入时照常执行；
+  `"acceptance": "stdout_contains DONE"` 会让验收门静默关闭、本该被拦下的
+  命令直接 accepted。改为非对象一律报 schema 错，显式 `null` 仍等价缺省。
+  回归锁：`config/loader_test.mbt` 新增 3 例（guard 字符串 / acceptance 字符串 /
+  二者 null 兼容）——变异验证：改回 `_ => Ok(None)` 后对应单测分别红
+  （guard_spec / acceptance 为空），恢复后绿。
+- **`action.argv` 类型宽松：非字符串元素静默丢弃、非数组静默当缺省**（BUG-14）：
+  `["echo", 42]` 被静默解析成 `["echo"]`，实际执行的命令与配置文本不一致；
+  `"argv": "echo hi"` 配置期不报错、运行期才报「缺少 argv」。改为配置期
+  fail-closed（非字符串元素 / 非数组一律 schema 错）。
+  回归锁：`config/loader_test.mbt` 2 例——变异回旧实现后实测红（`argv 长度=1`），
+  恢复后绿。
+- **顶层 `rules` 非数组被静默忽略，index-only 配置下规则全部消失**（BUG-15）：
+  `Config::from_json` 把「rules 不是数组」与「rules 缺失」一视同仁；而
+  rules 空 + index.enabled=true 的纯索引守护本就合法，于是
+  `"rules": {"id":"r"}`（漏方括号）会让全部规则无声消失。改为非数组报
+  `rules 必须是数组`。回归锁：`config/loader_test.mbt` 1 例——变异回旧实现后
+  实测红（`规则数=0`），恢复后绿。
+
+### Verified（2026-12-18 T0r5 实测，moon 0.1.20261207）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon test --target native`：**413 / 413 passed**（407 + 本次新增 6 例）；
+  `--target js`：281 / 281；`--target wasm`：272 / 272。failed 全 0。
+- `moon fmt --check`：绿。
+- `moon build --target native cmd/main`：成功。
+- 变异对照备份一律落仓内 `temp/loader.mbt.fixed.bak`，跑完即删（不触碰 %TEMP%）。
+
+## Unreleased — 2026-12-18（巡检复跑：index 段 fail-closed）
+
+### Fixed
+
+- **`index` 段配置静默吞掉类型错误与拼错的键（fail-closed 名不副实）**：
+  `config/loader.mbt parse_index_config` 用 `jbool/jstr/jstr_array` 宽松取值，
+  这三者对「键存在但类型错」与「键缺失」一视同仁，于是
+  `"index": {"excludes": ["*.log"]}`（拼错键）、
+  `"index": {"exclude": "*.log"}`（漏方括号）、
+  `"index": {"enabled": "true"}`（引号包布尔）都被静默接受：前两者让排除
+  规则整体失效（索引把本该排除的目录整棵吃进来），后者把索引静默关掉，
+  而配置校验一路绿灯。改为严格解析（未知键 / 类型错 / 数组元素非字符串
+  一律报 schema 错），`"index": null` 仍等价于缺省（不启用，零回归）。
+  回归锁：`config/loader_test.mbt` 新增 6 例（未知字段、enabled 非布尔、
+  exclude 非数组、include 元素非字符串、embed 未知字段、null 兼容）——
+  变异验证：把 enabled 类型检查改回宽松实测红（`false is not true`），
+  把 `excludes` 加进已知键实测红（abort）；恢复后 6 例全绿。
+
+### Changed
+
+- **`cmd/main/moon.pkg` 的 `warnings: "-0029"` 补上抑制理由**：该包新增
+  `moonbitlang/async/fs` 仅被 white-box 测试（`rebuild_wbtest.mbt` 建临时
+  目录夹具）使用，而工具链的 `unused_package` 不统计 `_wbtest.mbt` 里的
+  引用 → 系统性误报。此前是裸抑制（无注释），现与 action/index/scheduler/
+  util/watch/tests-probe 同款注明原因，避免被误读为「为过门禁掩盖真实
+  未使用导入」。
+- `index/walk.mbt incremental_rescan` 内重复的一行注释删除（无行为变化）。
+
+### Verified（2026-12-18 复跑实测，moon 0.1.20261207）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon test --target native`：**396 / 396 passed**（390 + 本次新增 6 例）；
+  `--target js`：264 / 264；`--target wasm`：255 / 255。failed 全 0。
+- `moon fmt --check`：绿。
+- `python tests/harness/guard_harness_encoding.py`：PASS。
+
+## Unreleased — 2026-12-18（巡检：rebuild --db 目标 / pidfile 文法 / rename ext）
+
+### Fixed
+
+- **`rebuild --db` 覆盖被忽略，重建写到了配置库**（BUG-8）：`cmd_rebuild` 用
+  `args.db` 做存在性检查与 `.bak` 备份，`open_index(rebuild=true)` 却仍传
+  `cfg.index` → `--db X` 时备份的是 X、实际重建的是配置 `index.db_path` 库
+  （X 一字未动，配置库被新建；回滚点与写入目标错位）。改为构造
+  `idx_cfg = { ..cfg.index, db_path }` 后传 `open_index`，使备份与重建同目标。
+  回归锁：`cmd/main/rebuild_wbtest.mbt`「rebuild: --db 覆盖时重建指定库，
+  不触碰配置库」——回退旧实现实测红（配置库被创建，`true is not false`）。
+- **pidfile 读写文法不对称：`watch_id` 含 `=` 时解析失败**（BUG-9）：
+  `parse_pidfile` 按全部 `=` 切分并要求恰好两段，而 `pidfile_content` 原样
+  拼接 `watch_id`（校验只要求非空）→ 含 `=` 的 watch_id 使整行被忽略，
+  返回「缺少 watch_id」，`status`/`stop`/`start` 把运行中的守护判成陈旧。
+  改为按**首个** `=` 切分，与写侧互逆。
+  回归锁：`cmd/main/pidfile_wbtest.mbt`「watch_id 含 = 时 write→parse 往返
+  不丢」——回退旧实现实测红（`false is not true`）。
+- **`rename_node` 改扩展名后 `ext` 列不更新**（BUG-10）：只 UPDATE
+  `path`/`depth`，`ext` 是独立列 → `a.md` 改名为 `a.txt` 后仍按 `md` 检索，
+  `search --ext txt` 漏命中、`--ext md` 命中已不存在的名字。`select_under_rows`
+  增返回 `type`，UPDATE 同步 `ext`（dir 置空、file 按新路径重算）。
+  回归锁：`index/index_native_test.mbt`「rename_node: 改扩展名后 ext 同步
+  更新」——回退旧重算式实测红（`false is not true`）。
+- **harness e2e 子进程按 GBK 解码 UTF-8 输出，reader 线程抛
+  `UnicodeDecodeError`**（BUG-11）：2026-12-17 的 BUG-7 只修了
+  `tests/harness/index_only/run.py`，兄弟脚本 `ttl_lifecycle/run.py`、
+  `invalid_recycle/run.py` 与 `test_multi_root.py` 仍是
+  `subprocess.run(capture_output=True, text=True)`（无 `encoding`）→ 普通
+  PowerShell（cp936）下实跑 ttl e2e 连抛解码异常、stdout/stderr 被截断，
+  而脚本又靠日志断言证据。三处统一补
+  `encoding="utf-8", errors="replace"` + 启动 reconfigure stdout/stderr。
+  回归锁：新增 `tests/harness/guard_harness_encoding.py`（AST 扫描
+  `text=True` 缺 `encoding` 的调用，命中即红），并接入
+  `tests/harness/run.sh` 首步——探针文件实测 FAIL（退出 1），删除后 PASS。
+
+### Verified（2026-12-18 实测，moon 0.1.20261207）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon test --target native`：**390 / 390 passed**（387 + 本次新增 3 例回归锁）；
+  `--target js`：258 / 258；`--target wasm`：249 / 249。failed 全 0。
+- `moon fmt --check`：绿。
+- e2e：`index_only` / `ttl_lifecycle` / `invalid_recycle` 均 `RESULT: PASS`；
+  `tests/harness/guard_harness_encoding.py` PASS（GBK 控制台原样跑，无
+  `UnicodeDecodeError`/`Traceback`）。
+
+## Unreleased — 2026-12-17（巡检续：rename 层级 / jsonl 契约 / 补扫事务 / e2e 可移植）
+
+### Fixed
+
+- **rename 迁移子树后 depth 被压平**（BUG-4）：`index/upsert.mbt select_under_rows`
+  只匹配 `SqlValue::Int`，SQLite INTEGER 实际按 `Int64` 返回 → 每行 depth 恒 0，
+  `rename_node` 的 `new_depth = depth + delta` 把整棵子树压成同一层（同 BUG-3 家族；
+  同层改名的既有用例 delta=0 恰好掩盖）。改为复用同包 `int_col`（收 `Int`/`Int64`）。
+  回归锁：`index/index_native_test.mbt`「rename_node: 改到更深路径时子树 depth
+  同步迁移」——回退旧实现实测红（`Some(1) != Some(2)`），恢复后绿。
+- **`search --format jsonl` 混入统计行**（BUG-5）：`cmd_search` 在 jsonl 分支之后
+  仍打印 `命中：N 条`，违反「每行一条 JSON」契约（e2e 曾为此写 try-parse 兜底）。
+  输出改为纯函数 `render_search_lines`：jsonl 只产 JSON 行，统计行只属 text；
+  jsonl 复用 `@index.node_to_json`（删除重复实现）。
+  回归锁：`cmd/main/search_output_wbtest.mbt` 3 例（把统计行加回 jsonl 实测 2 例红）。
+- **`incremental_rescan` 漏 BEGIN，成批事务从未生效**（BUG-6）：每 512 条调
+  `txn_commit` 却从未 `BEGIN`，COMMIT 返回「no transaction is active」并被
+  `let _ =` 吞掉，upsert 实际逐条隐式自动提交。补 `txn_begin`，`WalkResult`
+  增 `commits` 计数（`full_walk` 同步）。
+  回归锁：rescan 用例断言 `r.commits >= 1` / `r2.commits == 1`（去掉 BEGIN 实测红）。
+- **index_only e2e 在 GBK 控制台必红**（BUG-7）：`subprocess.run(text=True)` 按
+  locale(cp936) 解码子进程 UTF-8 输出抛 `UnicodeDecodeError`（stdout 损坏 →
+  误判 skipme.log 入库），脚本自身 `print` 中文/`✓` 也编码失败。改为显式
+  `encoding="utf-8", errors="replace"` + 启动时 reconfigure stdout/stderr；
+  同时把 jsonl 脏行从「静默跳过」改成 fail（BUG-5 的守护）。
+  验证：不设 `PYTHONUTF8` 的普通 PowerShell 下由 FAIL 转为 `RESULT: PASS`。
+
+### Verified（2026-12-17 第二轮实测，moon 0.1.20261207）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon build --target js`：退出码 0；`moon build --target native cmd/main`：退出码 0。
+- `moon test --target native`：**387 / 387 passed**（383 + 本次新增 4 例回归锁）；
+  `--target js`：258 / 258；`--target wasm`：249 / 249。failed 全 0。
+- `moon fmt --check`：绿。
+- `python tests/harness/index_only/run.py`：`RESULT: PASS`（jsonl 严格 JSON 断言生效）。
+
+## Unreleased — 2026-12-17（巡检：检索正确性三处缺陷 + 回归锁）
+
+### Fixed
+
+- **search 关键词通配符注入**（BUG-1）：`index/query.mbt` 的 LIKE 分支把 keyword 直接拼成
+  `'%' + kw + '%'`，`%` / `_` 被 SQL 当通配符——搜 `_` 命中全库、搜 `%` 命中全库，与
+  「path/rel_path 子串匹配」的承诺不符。新增 `like_pattern`：`\` 先转义、随后 `%` / `_`
+  转义，两处 LIKE 统一改 `LIKE ? ESCAPE '\'`。
+  回归锁：`index/fts_query_test.mbt` 3 例纯函数 + `index/index_native_test.mbt`
+  「keyword 含 _ / % 按字面匹配」集成例（修复前实测红）。
+- **index.include 白名单剪掉目录子树**（BUG-2）：`index/exclude.mbt should_skip` 对目录也套
+  用 include 白名单，`include: ["**/*.md"]` 这类文件型模式不匹配目录 rel（如 `sub`），
+  walk 阶段整棵子目录被剪掉——子目录里的 md 静默不入索引，`search --type dir` 也恒空。
+  白名单改为只对文件生效，目录始终入索引并下钻（白名单筛内容、不筛容器）。
+  回归锁：`index/index_native_test.mbt`「include: 白名单只筛文件，不剪目录子树」
+  （stash 掉修复实测红，恢复后绿）。
+
+- **search 结果 depth 恒为 0**（BUG-3）：`index/query.mbt read_node` 只匹配
+  `SqlValue::Int`，而 SQLite INTEGER 列由驱动按 `Int64` 返回 → 所有节点 depth 落到
+  兜底 0（jsonl 的 depth 字段、`--type dir` 的层级全部失真；index_only e2e 实测
+  `deep/nested/gamma.md` 输出 `depth:0`，应为 3）。新增 `int_col` 同时收
+  `Int` / `Int64`。
+  回归锁：`index/index_native_test.mbt`「full_walk」补顶层文件 depth==1 /
+  `sub/detail.rs` depth==2 / `sub` 目录 depth==1 三条断言（回退实现实测红）。
+
+### Verified（2026-12-17 实测，moon 0.1.20261207）
+
+- `moon check --target native/js/wasm --deny-warn`：三目标 0 errors / 0 warnings。
+- `moon build --target js`：退出码 0。
+- `moon test --target native`：**383 / 383 passed**（含本次新增 6 例回归锁）；
+  `--target js`：258 / 258；`--target wasm`：249 / 249。failed 全 0。
+- `moon fmt --check`：绿。
+
 ## v0.2.7 — 2026-12-02（技术债第二批治理：并发/架构/运维收口）
 
 ### Fixed

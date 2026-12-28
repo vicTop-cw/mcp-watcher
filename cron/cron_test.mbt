@@ -96,6 +96,35 @@ test "cron 星期计算：2026-11-12 是周四" {
 }
 
 ///|
+/// 标准 cron 的 `a/n` 形式：从单值 a 起、步长 n、直到字段上界
+/// （`5/15` 在分钟位 = 5,20,35,50；不是只命中 5 分一次）
+test "cron 解析：单值起点 + 步长（a/n）按标准 cron 展开" {
+  let e = parse_ok("5/15 * * * *")
+  assert_eq(e.minute, [5, 20, 35, 50])
+  let e2 = parse_ok("0/20 * * * *")
+  assert_eq(e2.minute, [0, 20, 40])
+  let e3 = parse_ok("0 8/6 * * *")
+  assert_eq(e3.hour, [8, 14, 20])
+  // 无步长时仍是单值（零回归）
+  assert_eq(parse_ok("5 * * * *").minute, [5])
+}
+
+///|
+test "cron next_after：a/n 步长生效（0/20 每小时 :00/:20/:40）" {
+  let e = parse_ok("0/20 * * * *")
+  let from = @cron.Timestamp::from_ymd(2026, 11, 12, 10, 0)
+  assert_eq(
+    e.next_after(from).unwrap(),
+    @cron.Timestamp::from_ymd(2026, 11, 12, 10, 20),
+  )
+  let from2 = @cron.Timestamp::from_ymd(2026, 11, 12, 10, 40)
+  assert_eq(
+    e.next_after(from2).unwrap(),
+    @cron.Timestamp::from_ymd(2026, 11, 12, 11, 0),
+  )
+}
+
+///|
 test "cron 解析：范围端点越界必须报错" {
   for bad in ["0-99 * * * *", "70-80 * * * *", "0 0-25 * * *", "* * 0-32 * *"] {
     match @cron.CronExpr::parse(bad) {

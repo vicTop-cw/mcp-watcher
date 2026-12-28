@@ -43,10 +43,10 @@ pub fn search(db : @sqlite.Database, opts : SearchOptions) -> Array[Node] {
 ///|
 fn read_node(st : @sqlite.Statement, root : String) -> Node {
   let p = bytes_to_str(st.column_text(1))
-  let dep = match st.column(2) {
-    @sqlite.SqlValue::Int(x) => x
-    _ => 0
-  }
+  // depth 列是 SQLite INTEGER：驱动按 Int64 返回（`SqlValue::Int64`），
+  // 旧实现只匹配 `SqlValue::Int` → 所有节点的 depth 恒为 0
+  // （`search --format jsonl` 的 depth 字段、`--type dir` 的层级全部失真）。
+  let dep = int_col(st, 2)
   let ty = bytes_to_str(st.column_text(3))
   let size = int64_col(st, 4)
   let mtime = int64_col(st, 5)
@@ -75,6 +75,16 @@ fn int64_col(st : @sqlite.Statement, idx : Int32) -> Int64 {
 }
 
 ///|
+/// Int32 宽度整数列（SQLite INTEGER 由驱动按 Int64 返回，必须两种都收）
+fn int_col(st : @sqlite.Statement, idx : Int32) -> Int32 {
+  match st.column(idx) {
+    @sqlite.SqlValue::Int(v) => v
+    @sqlite.SqlValue::Int64(v) => v.to_int()
+    _ => 0
+  }
+}
+
+///|
 /// 构造查询 SQL 与参数
 fn build_sql(
   opts : SearchOptions,
@@ -83,17 +93,18 @@ fn build_sql(
   let binds : Array[@sqlite.SqlValue] = []
   let conditions : Array[String] = []
   if opts.keyword != "" {
+    let pat = like_pattern(opts.keyword)
     if fts_ok {
       // FTS5 MATCH（参数化）
       conditions.push(
-        "(rowid IN (SELECT rowid FROM fs_fts WHERE fs_fts MATCH ?) OR path LIKE ?)",
+        "(rowid IN (SELECT rowid FROM fs_fts WHERE fs_fts MATCH ?) OR path LIKE ? ESCAPE '\\')",
       )
       binds.push(@sqlite.SqlValue::Text(@utf8.encode(fts_query(opts.keyword))))
-      binds.push(@sqlite.SqlValue::Text(@utf8.encode("%" + opts.keyword + "%")))
+      binds.push(@sqlite.SqlValue::Text(@utf8.encode(pat)))
     } else {
       // 无 FTS 能力：降级为 LIKE（v2 只存绝对 path，单列即可覆盖原双列语义）
-      conditions.push("path LIKE ?")
-      binds.push(@sqlite.SqlValue::Text(@utf8.encode("%" + opts.keyword + "%")))
+      conditions.push("path LIKE ? ESCAPE '\\'")
+      binds.push(@sqlite.SqlValue::Text(@utf8.encode(pat)))
     }
   }
   if opts.node_type != "" {
@@ -131,6 +142,21 @@ fn build_sql(
     where_sql +
     " ORDER BY path LIMIT ?"
   (sql, binds)
+}
+
+///|
+/// LIKE 模式字面量（供 `path LIKE ? ESCAPE '\'` 使用）
+///
+/// 关键词里的 `%` / `_` / `\` 必须转义后再拼进 LIKE 模式，否则被 SQL 当成
+/// 通配符：`_` 匹配任意单字符（搜 `_` 命中全库）、`%` 匹配任意串（搜 `%`
+/// 命中全库），检索结果与「path/rel_path 子串匹配」的承诺不符。
+/// 反斜杠必须**先**转义，否则会把后续插入的转义反斜杠再转一遍。
+pub fn like_pattern(kw : String) -> String {
+  let escaped = kw
+    .replace_all(old="\\", new="\\\\")
+    .replace_all(old="%", new="\\%")
+    .replace_all(old="_", new="\\_")
+  "%" + escaped + "%"
 }
 
 ///|

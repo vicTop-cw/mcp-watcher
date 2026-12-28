@@ -8,6 +8,8 @@
 pub struct WalkResult {
   dirs : Int64
   files : Int64
+  // 成功提交的事务数（诊断 + 事务成批的回归锁：缺 BEGIN 时 COMMIT 恒失败 ⇒ 0）
+  commits : Int64
 }
 
 ///|
@@ -41,6 +43,7 @@ pub fn full_walk(
   let _ = txn_begin(db)
   let mut dirs = 0L
   let mut files = 0L
+  let mut commits = 0L
   let mut batch = 0
   let stack : Array[WalkItem] = [{ dir: watch_dir, rel: ".", depth: 0, }]
   while stack.length() > 0 {
@@ -90,7 +93,9 @@ pub fn full_walk(
           }
           batch = batch + 1
           if batch >= WALK_BATCH {
-            let _ = txn_commit(db)
+            if txn_commit(db) {
+              commits = commits + 1L
+            }
             set_meta(db, "walk_state", d)
             let _ = txn_begin(db)
             batch = 0
@@ -99,10 +104,12 @@ pub fn full_walk(
       }
     }
   }
-  let _ = txn_commit(db)
+  if txn_commit(db) {
+    commits = commits + 1L
+  }
   set_meta(db, "walk_state", "done")
   set_meta(db, "node_count", (dirs + files).to_string())
-  { dirs, files, }
+  { dirs, files, commits, }
 }
 
 ///|
@@ -125,8 +132,13 @@ pub fn incremental_rescan(
 ) -> WalkResult {
   let mut dirs = 0L
   let mut files = 0L
+  let mut commits = 0L
   let mut batch = 0
   let stack : Array[WalkItem] = [{ dir: watch_dir, rel: ".", depth: 0, }]
+  // 成批事务：与 full_walk 同款。原实现漏了这次 BEGIN —— 每条 upsert 落进
+  // SQLite 隐式自动提交，末尾 `txn_commit` 恒返回 false（"no transaction is
+  // active"）且被 `let _ =` 吞掉：所谓"每 512 条提交一批"实际从未成批。
+  let _ = txn_begin(db)
   while stack.length() > 0 {
     let item = stack.pop().unwrap()
     let d = normalize_slash(item.dir)
@@ -180,7 +192,9 @@ pub fn incremental_rescan(
           }
           batch = batch + 1
           if batch >= WALK_BATCH {
-            let _ = txn_commit(db)
+            if txn_commit(db) {
+              commits = commits + 1L
+            }
             let _ = txn_begin(db)
             batch = 0
           }
@@ -188,6 +202,8 @@ pub fn incremental_rescan(
       }
     }
   }
-  let _ = txn_commit(db)
-  { dirs, files, }
+  if txn_commit(db) {
+    commits = commits + 1L
+  }
+  { dirs, files, commits, }
 }

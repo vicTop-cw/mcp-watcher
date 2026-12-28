@@ -65,6 +65,14 @@ pub(all) struct CliArgs {
   format : String
   /// 显式索引库路径（缺省从配置读取）
   db : String
+  /// 参数解析错误（fail-closed：数值旗标取值非法 / 缺取值）
+  ///
+  /// 旧实现用 `catch { _ => 原值 }` 把「取值写错」与「没写」一视同仁：
+  /// `--limit abc` 静默按默认 100 条返回、`--min-size abc` 静默退化成
+  /// 不过滤、`--mtime-after abc` 静默不限时间——退出码全是 0，与同批
+  /// `--type` / `--format` / `--ext` 的 fail-closed 口径相反（BUG-18 同族）。
+  /// 非空时 main 统一报错并退出 1，不再静默使用默认值。
+  arg_errors : Array[String]
 }
 
 ///|
@@ -95,6 +103,7 @@ pub fn CliArgs::new() -> CliArgs {
     limit: 100,
     format: "text",
     db: "",
+    arg_errors: [],
   }
 }
 
@@ -140,6 +149,8 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
   let mut limit = out.limit
   let mut format = out.format
   let mut db = out.db
+  // fail-closed：数值旗标取值非法 / 缺取值一律记账，main 统一退出 1
+  let arg_errors : Array[String] = []
   let i = Ref::Ref(start.val + 1)
   while i.val < argv.length() {
     let a = argv[i.val]
@@ -155,16 +166,39 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
     } else if a == "--ready" && i.val + 1 < argv.length() {
       ready = argv[i.val + 1]
       i.val = i.val + 2
-    } else if a == "--stop-after" && i.val + 1 < argv.length() {
-      stop_after = @string.parse_int64(argv[i.val + 1]) catch {
-        _ => NO_OVERRIDE
+    } else if is_numeric_flag(a) {
+      // 数值旗标统一入口：缺取值 / 取值非整数都记进 arg_errors（不被静默吞）
+      if i.val + 1 >= argv.length() {
+        arg_errors.push(a + " 缺少取值")
+        i.val = i.val + 1
+      } else {
+        let v = argv[i.val + 1]
+        if a == "--limit" {
+          match parse_int32_flag(a, v) {
+            Ok(n) => limit = n
+            Err(m) => arg_errors.push(m)
+          }
+        } else {
+          match parse_int64_flag(a, v) {
+            Ok(n) =>
+              if a == "--stop-after" {
+                stop_after = n
+              } else if a == "--debounce-ms" {
+                debounce_ms = n
+              } else if a == "--min-size" {
+                min_size = n
+              } else if a == "--max-size" {
+                max_size = n
+              } else if a == "--mtime-after" {
+                mtime_after = n
+              } else {
+                mtime_before = n
+              }
+            Err(m) => arg_errors.push(m)
+          }
+        }
+        i.val = i.val + 2
       }
-      i.val = i.val + 2
-    } else if a == "--debounce-ms" && i.val + 1 < argv.length() {
-      debounce_ms = @string.parse_int64(argv[i.val + 1]) catch {
-        _ => NO_OVERRIDE
-      }
-      i.val = i.val + 2
     } else if a == "--once" {
       once = true
       i.val = i.val + 1
@@ -176,25 +210,6 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
       i.val = i.val + 2
     } else if a == "--ext" && i.val + 1 < argv.length() {
       ext_filter = argv[i.val + 1]
-      i.val = i.val + 2
-    } else if a == "--min-size" && i.val + 1 < argv.length() {
-      min_size = @string.parse_int64(argv[i.val + 1]) catch { _ => min_size }
-      i.val = i.val + 2
-    } else if a == "--max-size" && i.val + 1 < argv.length() {
-      max_size = @string.parse_int64(argv[i.val + 1]) catch { _ => max_size }
-      i.val = i.val + 2
-    } else if a == "--mtime-after" && i.val + 1 < argv.length() {
-      mtime_after = @string.parse_int64(argv[i.val + 1]) catch {
-        _ => mtime_after
-      }
-      i.val = i.val + 2
-    } else if a == "--mtime-before" && i.val + 1 < argv.length() {
-      mtime_before = @string.parse_int64(argv[i.val + 1]) catch {
-        _ => mtime_before
-      }
-      i.val = i.val + 2
-    } else if a == "--limit" && i.val + 1 < argv.length() {
-      limit = @string.parse_int(argv[i.val + 1]) catch { _ => limit }
       i.val = i.val + 2
     } else if a == "--format" && i.val + 1 < argv.length() {
       format = argv[i.val + 1]
@@ -233,6 +248,47 @@ pub fn parse_args(argv : Array[String]) -> CliArgs {
     limit,
     format,
     db,
+    arg_errors,
+  }
+}
+
+///|
+/// 取值必须是整数的旗标（fail-closed 判定入口）
+fn is_numeric_flag(a : String) -> Bool {
+  a == "--stop-after" ||
+  a == "--debounce-ms" ||
+  a == "--min-size" ||
+  a == "--max-size" ||
+  a == "--mtime-after" ||
+  a == "--mtime-before" ||
+  a == "--limit"
+}
+
+///|
+/// Int64 旗标取值解析（纯函数，便于回归锁）
+///
+/// 旧实现 `parse_int64(...) catch { _ => 原值 }`：`--mtime-after abc` 静默
+/// 退回「不限时间」，`--min-size abc` 静默退回「不过滤」——参数写错却当成
+/// 合法默认执行，退出码 0（与 `--type flie` 已修的 fail-open 同一类缺陷）。
+fn parse_int64_flag(flag : String, v : String) -> Result[Int64, String] {
+  match (Some(@string.parse_int64(v)) catch { _ => None }) {
+    Some(n) => Ok(n)
+    None => Err(flag + " 取值必须是整数，实际: '" + v + "'")
+  }
+}
+
+///|
+/// Int32 旗标取值解析（`--limit`；纯函数，便于回归锁）
+fn parse_int32_flag(flag : String, v : String) -> Result[Int32, String] {
+  match @util.parse_int(v) {
+    Some(n) => Ok(n)
+    None =>
+      Err(
+        flag +
+        " 取值必须是整数（Int32 范围内），实际: '" +
+        v +
+        "'",
+      )
   }
 }
 
@@ -357,21 +413,25 @@ pub fn parse_pidfile(content : String) -> Result[PidInfo, String] {
     if trimmed == "" {
       continue
     }
-    let parts : Array[String] = []
-    for sv in trimmed.split("=") {
-      parts.push(sv.to_owned())
-    }
-    if parts.length() == 2 {
-      let key = parts[0].trim()
-      let val = parts[1].trim()
-      if key == "watch_id" {
-        watch_id = val.to_owned()
-      } else if key == "pid" {
-        match @util.parse_int(val.to_owned()) {
-          Some(p) => pid = p
-          None => return Err("pidfile 中 pid 格式无效")
+    // 只按**第一个** '=' 切分：watch_id 由配置自报、校验层只要求非空，
+    // 写侧 pidfile_content 原样拼接；若按全部 '=' 切分（旧实现要求
+    // parts.length()==2），watch_id 含 '=' 时整行被静默忽略 →
+    // 读回 Err「缺少 watch_id」→ status/stop/start 把一个真实运行的守护
+    // 判成陈旧 pidfile。写入与解析必须对同一文法互逆。
+    match trimmed.find("=") {
+      Some(eq) => {
+        let key = trimmed[0:eq].trim()
+        let val = trimmed[eq + 1:trimmed.length()].trim()
+        if key == "watch_id" {
+          watch_id = val.to_owned()
+        } else if key == "pid" {
+          match @util.parse_int(val.to_owned()) {
+            Some(p) => pid = p
+            None => return Err("pidfile 中 pid 格式无效")
+          }
         }
       }
+      None => ()
     }
   }
   if watch_id == "" {
@@ -1210,6 +1270,17 @@ async fn main {
   mw_stdout_unbuffered()
   let argv = @env.args()
   let args = parse_args(argv)
+  // fail-closed：数值旗标取值非法 / 缺取值一律报错退出 1（不再静默用默认值）。
+  // 与 --type/--format/--ext 的「参数错误 → 1」口径一致（USAGE §4.7）。
+  if args.arg_errors.length() > 0 {
+    for e in args.arg_errors {
+      println("✗ 参数错误：" + e)
+    }
+    println(
+      "  提示：数值类旗标必须给整数（如 --limit 20）；修好后重试",
+    )
+    @env.exit(EXIT_FAILURE)
+  }
   match args.command {
     "validate" => {
       // T0r167 F3：接通退出码（文档口径 0=通过 / 1=失败，此前恒 0）
@@ -1869,6 +1940,43 @@ fn cmd_reload(args : CliArgs) -> Int32 {
 }
 
 ///|
+/// search 参数白名单校验（纯函数，便于回归锁）
+///
+/// 文档口径：`--type file|dir`、`--format text|jsonl`（"" = 未指定）。
+/// 旧实现把未知值直接放行：`--type flie` 原样绑进 `type = ?` ⇒ 静默 0 命中，
+/// `--format json` 因非 "jsonl" 落 text 分支 ⇒ 静默吐文本表格——两者退出码
+/// 仍是 0，与「参数错误 → 1」的承诺相反（机器侧会把空结果当真）。
+pub fn validate_search_args(
+  type_filter : String,
+  format : String,
+) -> Result[Unit, String] {
+  if type_filter != "" && type_filter != "file" && type_filter != "dir" {
+    return Err("--type 只接受 file 或 dir，实际: '" + type_filter + "'")
+  }
+  if format != "" && format != "text" && format != "jsonl" {
+    return Err("--format 只接受 text 或 jsonl，实际: '" + format + "'")
+  }
+  Ok(())
+}
+
+///|
+/// `--ext` 归一（纯函数）：去前导点 + 小写，与索引列 `ext` 的存储口径对齐
+///
+/// 索引侧 ext 恒为「小写、不含点」（`index/upsert.mbt::ext_of`），旧实现把
+/// `--ext .MD` 原样绑进 `ext = ?` ⇒ 恒 0 命中（看起来像「没有这类文件」）。
+/// 只有点（"."）归一后为空串会退化成「不过滤」，必须报错而非静默放宽。
+pub fn normalize_search_ext(ext : String) -> Result[String, String] {
+  let mut s = ext.to_lower()
+  while s.has_prefix(".") {
+    s = s[1:].to_owned()
+  }
+  if s == "" {
+    return Err("--ext 不能为空（扩展名不含点，如 md）")
+  }
+  Ok(s)
+}
+
+///|
 /// search 子命令：只读查询索引库（vector-index-design §6）
 ///
 /// 用法：mcp-watch search <watch_dir> [--keyword <kw>] [--type file|dir]
@@ -1886,6 +1994,26 @@ fn cmd_search(args : CliArgs) -> Int32 {
     println("✗ search 缺少 watch_dir 位置参数")
     println("  用法：mcp-watch search <watch_dir> [--keyword <kw>] ...")
     return EXIT_FAILURE
+  }
+  // 1.5 参数白名单（fail-closed）：未知 --type/--format 不得静默降级
+  match validate_search_args(args.type_filter, args.format) {
+    Err(e) => {
+      println("✗ 参数错误：" + e)
+      return EXIT_FAILURE
+    }
+    Ok(_) => ()
+  }
+  // 1.6 --ext 归一（去前导点 + 小写；纯点报错，避免退化成不过滤）
+  let ext_filter = if args.ext_filter == "" {
+    ""
+  } else {
+    match normalize_search_ext(args.ext_filter) {
+      Err(e) => {
+        println("✗ 参数错误：" + e)
+        return EXIT_FAILURE
+      }
+      Ok(v) => v
+    }
   }
   // 2. 读取配置（<watch_dir>/.mcp-watch.json）
   let rules_file = watch_dir + "/" + DEFAULT_RULES_FILE
@@ -1939,7 +2067,7 @@ fn cmd_search(args : CliArgs) -> Int32 {
       let opts : @index.SearchOptions = {
         keyword: args.keyword,
         node_type: args.type_filter,
-        ext: args.ext_filter,
+        ext: ext_filter,
         min_size: args.min_size,
         max_size: args.max_size,
         mtime_after: args.mtime_after,
@@ -1947,15 +2075,10 @@ fn cmd_search(args : CliArgs) -> Int32 {
         limit: args.limit,
       }
       let nodes = @index.search(h.db, opts)
-      // 7. 输出
-      if args.format == "jsonl" {
-        for n in nodes {
-          print_node_jsonl(n)
-        }
-      } else {
-        print_search_table(nodes)
+      // 7. 输出（jsonl 模式 stdout 必须纯 JSON 行，统计行只属于 text）
+      for line in render_search_lines(nodes, args.format) {
+        println(line)
       }
-      println("  命中：" + nodes.length().to_string() + " 条")
       let _ = @index.close(h)
       return EXIT_SUCCESS
     }
@@ -1963,37 +2086,39 @@ fn cmd_search(args : CliArgs) -> Int32 {
 }
 
 ///|
-/// text 格式：对齐表格（path / type / size / mtime / ext）
-fn print_search_table(nodes : Array[@index.Node]) -> Unit {
-  for n in nodes {
-    let t = n.node_type
-    let sz = n.size.to_string()
-    let mt = n.mtime.to_string()
-    let ex = if n.ext == "" { "-" } else { n.ext }
-    let p = truncate_path(n.path, 80)
-    println(p + " | " + t + " | " + sz + " | " + mt + " | " + ex)
+/// search 输出的逐行渲染（纯函数，便于回归锁）
+///
+/// `--format jsonl` 的契约是「每行一条 JSON」：命中统计行**只能**出现在 text
+/// 模式。旧实现把 `命中：N 条` 无条件打印在两种格式之后，机器侧必须逐行
+/// try-parse 再跳过非法行（tests/harness/index_only/run.py 就为它写了兜底），
+/// 否则 `jq` / `while read` 之类直接吃到脏行。
+fn render_search_lines(
+  nodes : Array[@index.Node],
+  format : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  if format == "jsonl" {
+    for n in nodes {
+      out.push(@index.node_to_json(n))
+    }
+  } else {
+    for n in nodes {
+      let ex = if n.ext == "" { "-" } else { n.ext }
+      out.push(
+        truncate_path(n.path, 80) +
+        " | " +
+        n.node_type +
+        " | " +
+        n.size.to_string() +
+        " | " +
+        n.mtime.to_string() +
+        " | " +
+        ex,
+      )
+    }
+    out.push("  命中：" + nodes.length().to_string() + " 条")
   }
-}
-
-///|
-/// jsonl 格式：每行完整节点 JSON（含 rel_path/parent/depth）
-fn print_node_jsonl(n : @index.Node) -> Unit {
-  let parent = match n.parent {
-    None => @json.Json::null()
-    Some(p) => @json.Json::string(p)
-  }
-  let obj = @json.Json::object({
-    "path": @json.Json::string(n.path),
-    "rel_path": @json.Json::string(n.rel_path),
-    "parent": parent,
-    "depth": @json.Json::number(n.depth.to_double()),
-    "type": @json.Json::string(n.node_type),
-    "size": @json.Json::number(n.size.to_double()),
-    "mtime": @json.Json::number(n.mtime.to_double()),
-    "ctime": @json.Json::number(n.ctime.to_double()),
-    "ext": @json.Json::string(n.ext),
-  })
-  println(@json.Json::stringify(obj))
+  out
 }
 
 ///|
@@ -2256,7 +2381,14 @@ fn cmd_rebuild(args : CliArgs) -> Int32 {
     "（回滚点，重建成功确认后可手动删除）",
   )
   // ② 全量重建（clear_index + full_walk；失败从 .bak 恢复）
-  match @index.open_index(watch_dir, cfg.index, true) {
+  //
+  // --db 显式覆盖必须同时用于备份与重建：旧实现只把 args.db 用于定位/备份，
+  // open_index 却仍传 cfg.index（配置里的 db_path），于是 `rebuild <dir> --db X`
+  // 备份的是 X、实际重建的却是配置默认库——X 一字未动，默认库被重建/新建。
+  // 与 USAGE §4.7「--db 显式指定优先于配置 db_path」相反，且失败回滚点与
+  // 实际被写的库对不上。
+  let idx_cfg : @config.IndexConfig = { ..cfg.index, db_path, }
+  match @index.open_index(watch_dir, idx_cfg, true) {
     Ok(h) => {
       println("✓ 索引重建成功")
       for l in @index.status_lines(h) {

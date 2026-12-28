@@ -250,6 +250,7 @@ pub fn rename_node(
   for r in rows {
     let oldp = r.0
     let depth = r.1
+    let ty = r.2
     let suffix = if oldp == old {
       ""
     } else {
@@ -261,17 +262,22 @@ pub fn rename_node(
     }
     let newp = new + suffix
     let new_depth = depth + delta
+    // 改扩展名的 rename（a.md → a.txt）路径变了但 ext 是独立列，旧实现只
+    // UPDATE path/depth → ext 永久停在旧值，`search --ext txt` 漏命中、
+    // `--ext md` 命中不存在的文件名。目录恒为空串。
+    let new_ext = if ty == "dir" { "" } else { ext_of(newp) }
     // rowid 必须在 UPDATE 之前取：UPDATE 之后 oldp 已不在表中，
     // 按旧路径再查恒为 None，倒排里的旧路径词条永远删不掉。
     let old_rowid = rowid_of(db, oldp)
     let stmt = db.prepare(
-      "UPDATE fs_nodes SET path = ?, depth = ? WHERE path = ?",
+      "UPDATE fs_nodes SET path = ?, depth = ?, ext = ? WHERE path = ?",
     )
     if stmt is Some(st0) {
       let st = st0
       let _ = st.bind(1, @sqlite.SqlValue::Text(@utf8.encode(newp)))
       let _ = st.bind(2, @sqlite.SqlValue::Int(new_depth))
-      let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(oldp)))
+      let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(new_ext)))
+      let _ = st.bind(4, @sqlite.SqlValue::Text(@utf8.encode(oldp)))
       let _ = st.execute()
       st.finalize()
     }
@@ -372,16 +378,16 @@ fn ext_of(path : String) -> String {
 }
 
 ///|
-/// 受影响行（自身 + 子树）：(path, rel_path, depth)
+/// 受影响行（自身 + 子树）：(path, depth, type)
 fn select_under_rows(
   db : @sqlite.Database,
   path : String,
-) -> Array[(String, Int32)] {
+) -> Array[(String, Int32, String)] {
   let path = normalize_slash(path)
-  let out : Array[(String, Int32)] = []
+  let out : Array[(String, Int32, String)] = []
   let (lo, hi) = prefix_bounds(path)
   let stmt = db.prepare(
-    "SELECT path, depth FROM fs_nodes WHERE path = ? OR (path >= ? AND path < ?) ORDER BY depth",
+    "SELECT path, depth, type FROM fs_nodes WHERE path = ? OR (path >= ? AND path < ?) ORDER BY depth",
   )
   if stmt is Some(st0) {
     let st = st0
@@ -390,11 +396,13 @@ fn select_under_rows(
     let _ = st.bind(3, @sqlite.SqlValue::Text(@utf8.encode(hi)))
     while st.step() {
       let p = bytes_to_str(st.column_text(0))
-      let d = match st.column(1) {
-        @sqlite.SqlValue::Int(x) => x
-        _ => 0
-      }
-      out.push((p, d))
+      // depth 列是 SQLite INTEGER，驱动按 `SqlValue::Int64` 返回；旧实现只
+      // match `SqlValue::Int` → 每行 depth 恒 0，rename_node 的
+      // `new_depth = depth + delta` 把整棵子树压成同一个错误层级。
+      // 与 query.mbt 的 read_node 同源，统一走 int_col。
+      let d = int_col(st, 1)
+      let ty = bytes_to_str(st.column_text(2))
+      out.push((p, d, ty))
     }
     st.finalize()
   }

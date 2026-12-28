@@ -32,3 +32,18 @@ test "pidfile_owned_by: 空内容 / 畸形内容为假" {
   assert_false(pidfile_owned_by("garbage", 1234))
   assert_false(pidfile_owned_by("watch_id=w1\npid=abc\n", 1234))
 }
+
+///|
+// 回归：pidfile 写侧原样拼接 watch_id，读侧必须按**第一个** `=` 切分。
+// 旧实现要求 split("=") 后恰好两段，watch_id 含 `=` 时整行被忽略 →
+// 真实运行的守护被 status/stop/start 判成「陈旧 pidfile」。
+test "parse_pidfile: watch_id 含 = 时 write→parse 往返不丢" {
+  let content = pidfile_content("proj=a", 4242)
+  match parse_pidfile(content) {
+    Err(_) => assert_true(false)
+    Ok(info) => {
+      assert_true(info.watch_id == "proj=a")
+      assert_eq(info.pid, 4242)
+    }
+  }
+}

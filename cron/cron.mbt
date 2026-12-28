@@ -142,8 +142,13 @@ fn parse_field(
     let tok = tok_view.to_owned()
     let mut step = 1
     let mut base = tok
+    // 是否显式写了 "/n"：单值起点 + 步长（"5/15"）必须展开到字段上界，
+    // 旧实现只在 "*" / "a-b" 两个分支用 step，单值分支静默丢弃步长
+    // （"0/5" 只命中 0 分一次/小时，与标准 cron 语义不同且无任何报错）。
+    let mut has_step = false
     match tok.find("/") {
       Some(idx) => {
+        has_step = true
         base = tok[:idx].to_owned()
         let step_s = tok[idx + 1:].to_owned()
         match @util.parse_int(step_s) {
@@ -213,6 +218,14 @@ fn parse_field(
               "~" +
               max.to_string(),
             )
+          } else if has_step {
+            // 标准 cron "a/n"：从 a 起、步长 n、直到字段上界（含）
+            //（"5/15" → 5,20,35,50；"0/20" → 0,20,40）
+            let mut cur = v
+            while cur <= max {
+              out.push(cur)
+              cur = cur + step
+            }
           } else {
             out.push(v)
           }

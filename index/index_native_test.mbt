@@ -120,15 +120,21 @@ async test "full_walk: build index and query with combined filters" {
       let note = @index.search(h.db, mk_opts("note", "file", "md", 0L, 0L, 10))
       assert_true(note.length() == 1)
       assert_true(note[0].rel_path == "note.md")
+      // depth 回归（本次巡检修复）：SQLite INTEGER 列由驱动按 Int64 返回，
+      // 旧实现只匹配 SqlValue::Int → depth 恒为 0。顶层文件 = 1。
+      assert_true(note[0].depth == 1)
       let rust = @index.search(
         h.db,
         mk_opts("detail", "file", "rs", 2L, 10L, 10),
       )
       assert_true(rust.length() == 1)
       assert_true(rust[0].rel_path == "sub/detail.rs")
+      // 深层文件 = 2（子目录 1 层 + 文件 1 层）
+      assert_true(rust[0].depth == 2)
       let dirs = @index.search(h.db, mk_opts("", "dir", "", 0L, 0L, 10))
       assert_true(dirs.length() == 1)
       assert_true(dirs[0].rel_path == "sub")
+      assert_true(dirs[0].depth == 1)
       let too_big = @index.search(
         h.db,
         mk_opts("detail", "file", "rs", 3L, 0L, 10),
@@ -379,6 +385,68 @@ async test "rename_node: 目录改名迁移整棵子树并同步倒排" {
 }
 
 ///|
+// 回归：改到**更深**路径时，子树 depth 必须随 delta 整体迁移
+//
+// 原实现 select_under_rows 只 match `SqlValue::Int`，而 SQLite INTEGER 由
+// 驱动按 `SqlValue::Int64` 返回 → 每行 depth 恒 0，rename_node 的
+// `new_depth = depth + delta` 把整棵子树压成同一个错误层级（同 BUG-3 家族）。
+// 上面那条同层改名用例 delta=0，恰好掩盖了它。
+async test "rename_node: 改到更深路径时子树 depth 同步迁移（select_under_rows 收 Int64）" {
+  let base = setup_base("index-test-rename-depth")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.mkdir(base + "/a/deep", recursive=true, allow_exist=true)
+  @fs.write_file(base + "/a/deep/leaf.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let old = base + "/a"
+      let new = base + "/nest/a"
+      @fs.mkdir(base + "/nest", recursive=true, allow_exist=true)
+      let _ = @fs.rename(old, new)
+      @index.rename_node(h.db, base, old, new)
+      let all = @index.search(h.db, mk_opts("", "", "", 0L, 0L, 0))
+      let depths : Map[String, Int32] = Map([])
+      for r in all {
+        depths.set(r.rel_path, r.depth)
+      }
+      assert_eq(depths.get("nest/a"), Some(2))
+      assert_eq(depths.get("nest/a/deep"), Some(3))
+      assert_eq(depths.get("nest/a/deep/leaf.md"), Some(4))
+      @index.close(h)
+    }
+  }
+}
+
+///|
+// 回归：改扩展名的 rename 必须同步 ext 列
+//
+// 旧实现只 UPDATE path/depth，ext 是独立列 → a.md 改名为 a.txt 后 ext 仍是
+// "md"：`search --ext txt` 漏命中、`--ext md` 命中一个已不存在的文件名。
+async test "rename_node: 改扩展名后 ext 同步更新" {
+  let base = setup_base("index-test-rename-ext")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/a.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let old = base + "/a.md"
+      let new = base + "/a.txt"
+      let _ = @fs.rename(old, new)
+      @index.rename_node(h.db, base, old, new)
+      let by_txt = @index.search(h.db, mk_opts("", "file", "txt", 0L, 0L, 10))
+      assert_true(by_txt.length() == 1)
+      assert_true(by_txt[0].rel_path == "a.txt")
+      assert_true(by_txt[0].ext == "txt")
+      // 旧扩展名不得再命中（ext 已随路径迁移）
+      assert_true(
+        @index.search(h.db, mk_opts("", "file", "md", 0L, 0L, 10)).length() == 0,
+      )
+      @index.close(h)
+    }
+  }
+}
+
+///|
 // 回归：ensure_fts 返回的能力必须与 fts_searchable 的探测结论一致
 // 原实现在探测出「不可用(2)」后重建表却不重置缓存 → ensure_fts 返回
 // FtsFull，而 fts_searchable 恒为 false，倒排写入全程被静默跳过。
@@ -534,6 +602,8 @@ async test "rescan: incremental_rescan 按 mtime 水位补扫（OPS-05）" {
         now_sec - 600L,
       )
       assert_true(r.files >= 2L)
+      // 成批事务契约：补扫必须真的开了事务并提交（缺 BEGIN 时 COMMIT 恒失败）
+      assert_true(r.commits >= 1L)
       // 幂等：节点数不翻倍，且新内容可检索
       assert_true(@index.node_count(h.db) == before + 1L)
       let hit = @index.search(h.db, mk_opts("new.md", "", "", 0L, 0L, 0))
@@ -547,6 +617,66 @@ async test "rescan: incremental_rescan 按 mtime 水位补扫（OPS-05）" {
         now_sec + 600L,
       )
       assert_true(r2.files == 0L && r2.dirs == 0L)
+      // 空扫也要把事务收干净（BEGIN → COMMIT，不留悬挂事务）
+      assert_true(r2.commits == 1L)
+      @index.close(h)
+    }
+  }
+}
+
+///|
+/// include 白名单回归（本次巡检修复）：`include: ["**/*.md"]` 只筛文件，
+/// 不得把子目录连整棵子树一起剪掉——否则子目录里的 .md 静默不入索引，
+/// `--type dir` 也恒空（USAGE §3.2.1 承诺的是「glob 白名单」筛内容不筛容器）。
+async test "include: 白名单只筛文件，不剪目录子树" {
+  let base = setup_base("index-test-include")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  let _ = @fs.mkdir(base + "/sub", recursive=true, allow_exist=true)
+  @fs.write_file(base + "/keep.md", "x")
+  @fs.write_file(base + "/sub/deep.md", "x")
+  @fs.write_file(base + "/skip.txt", "x")
+  let cfg : @config.IndexConfig = {
+    ..enabled_cfg(),
+    include_glob: ["**/*.md"],
+  }
+  match @index.open_index(base, cfg, true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      let md = @index.search(h.db, mk_opts("", "file", "md", 0L, 0L, 0))
+      // 根下 keep.md + 子目录 sub/deep.md 都必须在（修复前 sub/deep.md 丢失）
+      assert_true(md.length() == 2)
+      let txt = @index.search(h.db, mk_opts("", "file", "txt", 0L, 0L, 0))
+      assert_true(txt.length() == 0)
+      let dirs = @index.search(h.db, mk_opts("", "dir", "", 0L, 0L, 0))
+      assert_true(dirs.length() == 1)
+      assert_true(dirs[0].rel_path == "sub")
+      @index.close(h)
+    }
+  }
+}
+
+///|
+/// LIKE 通配符回归（本次巡检修复）：关键词 `_` / `%` 必须按字面匹配，
+/// 不得被 SQL LIKE 当通配符（修复前搜 `_` 命中全库）。
+async test "search: keyword 含 _ / % 按字面匹配，不通配全库" {
+  let base = setup_base("index-test-like-literal")
+  defer (@fs.rmdir(base, recursive=true, allow_missing=true) catch { _ => () })
+  @fs.write_file(base + "/alpha.md", "x")
+  @fs.write_file(base + "/beta.md", "x")
+  @fs.write_file(base + "/with_underscore.md", "x")
+  match @index.open_index(base, enabled_cfg(), true) {
+    Err(_) => assert_true(false)
+    Ok(h) => {
+      // 只有 with_underscore.md 含字面下划线
+      let us = @index.search(h.db, mk_opts("_", "", "", 0L, 0L, 0))
+      assert_true(us.length() == 1)
+      assert_true(us[0].rel_path == "with_underscore.md")
+      // 没有路径含字面 `%`：修复前会命中全部 3 条
+      let pct = @index.search(h.db, mk_opts("%", "", "", 0L, 0L, 0))
+      assert_true(pct.length() == 0)
+      // 字面量词仍正常命中
+      let alpha = @index.search(h.db, mk_opts("alpha", "", "", 0L, 0L, 0))
+      assert_true(alpha.length() == 1)
       @index.close(h)
     }
   }

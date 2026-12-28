@@ -80,9 +80,11 @@ pub fn matches_event(rule : @config.Rule, ev : @watch.FsEvent) -> Bool {
       return false
     }
   }
-  // Layer1：事件类型
+  // Layer1：事件类型（"all" 与 schema 文档口径 "*" 同一语义，二者都认）
   let et = ev.event_type.to_string()
-  let type_ok = rule.events.contains("all") || rule.events.contains(et)
+  let type_ok = rule.events.contains("all") ||
+    rule.events.contains("*") ||
+    rule.events.contains(et)
   if !type_ok {
     return false
   }

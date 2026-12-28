@@ -30,6 +30,7 @@ __pycache__/
 # 运行/测试临时产物（PID、输出、备份）
 .pid_check.txt
 .pid_test_native.txt
+.devco_patrol.pid
 check_*.txt
 test_native_*.txt
 moon.mod.bak

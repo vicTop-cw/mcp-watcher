@@ -159,6 +159,10 @@ pub fn EventType::from_string(s : String) -> EventType? {
     "rename" => Some(Rename)
     "attrib" => Some(Attrib)
     "all" => Some(All)
+    // BUG-15：config-schema.md §3 把「全部」写成 `"*"`，实现与 USAGE 却只收
+    // `"all"` —— 按权威 schema 写 `"events": ["*"]` 的配置在加载期被拒
+    // （「无效的事件类型」）。两种写法都收（同一语义），文档与实现对齐。
+    "*" => Some(All)
     _ => None
   }
 }

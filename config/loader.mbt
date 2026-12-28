@@ -26,39 +26,28 @@ fn jstr(v : Json?) -> String? {
 }
 
 ///|
-/// JSON 值 → 布尔
-fn jbool(v : Json?) -> Bool? {
+/// 严格整数取值（BUG-14）：缺失 → None；存在则必须是 JSON 数字。
+///
+/// 旧实现统一用 `jint`（宽松），`"debounce_ms": "100"` / `"ttl": "30"` 这类
+/// 引号包数字会静默回落默认值——去抖静默失效、TTL 静默不登记，而配置校验
+/// 一路绿灯。与同文件其余 fail-closed 段保持一致。
+fn strict_int(v : Json?, field : String) -> Result[Int32?, String] {
   match v {
-    Some(True) => Some(true)
-    Some(False) => Some(false)
-    _ => None
+    None => Ok(None)
+    Some(Number(n, ..)) => Ok(Some(n.to_int()))
+    Some(_) => Err(field + " 必须是整数")
   }
 }
 
 ///|
-/// JSON 值 → 整数（JSON 数字为 Double，转 Int）
-fn jint(v : Json?) -> Int32? {
+/// 严格布尔取值（BUG-14）：缺失 → None；存在则必须是 JSON true/false。
+fn strict_bool(v : Json?, field : String) -> Result[Bool?, String] {
   match v {
-    Some(Number(n, ..)) => Some(n.to_int())
-    _ => None
+    None => Ok(None)
+    Some(True) => Ok(Some(true))
+    Some(False) => Ok(Some(false))
+    Some(_) => Err(field + " 必须是布尔值（true/false）")
   }
-}
-
-///|
-/// JSON 值 → 字符串数组
-fn jstr_array(v : Json?) -> Array[String] {
-  let out : Array[String] = []
-  match v {
-    Some(Array(items)) =>
-      for it in items {
-        match it {
-          String(s) => out.push(s)
-          _ => ()
-        }
-      }
-    _ => ()
-  }
-  out
 }
 
 ///|
@@ -109,19 +98,52 @@ fn parse_condition(v : Json?) -> Result[ConditionSpec?, String] {
 }
 
 ///|
-/// 递归校验组合条件 expr 中的子条件 kind。
-/// all/any：expr 为 JSON 数组；not：expr 为单个 JSON 对象。
+/// 递归校验组合条件 expr 中的子条件。
+///
+/// fail-closed 三点（旧实现三处都放行，运行期静默退化）：
+///   1. expr 必须是合法 JSON——非法 JSON 旧实现直接 Ok(())，运行期
+///      compile_condition 当空组合：all_of([]) **恒真** ⇒ 写错的条件让规则
+///      作用于全部文件（fail-open），any/not 则静默全阻断；
+///   2. 形状必须与 kind 匹配——all/any 要 JSON 数组、not 要 JSON 对象；
+///      形状不符同样被当成空组合（同上 fail-open / 全阻断）；
+///   3. 递归：子条件本身是组合器时，它的 expr 也必须按同一规则校验
+///      （防「外层形状对、内层写错」绕过）。
 fn validate_condition_expr(
   kind : String,
   expr : String,
 ) -> Result[Unit, String] {
   let parsed = @json.parse(expr) catch {
-    _ => return Ok(()) // 非法 JSON 由 compile_condition 容错为空组合，不在此报错
+    _ =>
+      return Err(
+        "组合条件 " +
+        kind +
+        " 的 expr 不是合法 JSON（应为子条件 JSON 串）",
+      )
   }
-  let children : Array[Json] = match parsed {
-    Array(arr) if kind == "all" || kind == "any" => arr
-    Object(_) if kind == "not" => [parsed]
-    _ => return Ok(())
+  let children : Array[Json] = if kind == "all" || kind == "any" {
+    match parsed {
+      Array(arr) =>
+        if arr.length() == 0 {
+          return Err("组合条件 " + kind + " 至少需要一个子条件")
+        } else {
+          arr
+        }
+      _ =>
+        return Err(
+          "组合条件 " +
+          kind +
+          " 的 expr 必须是 JSON 数组（如 '[{\"kind\":...}]'）",
+        )
+    }
+  } else {
+    // not：expr 为单个子条件对象
+    match parsed {
+      Object(_) => [parsed]
+      _ =>
+        return Err(
+          "组合条件 not 的 expr 必须是 JSON 对象（如 '{\"kind\":...}'）",
+        )
+    }
   }
   for child in children {
     match child {
@@ -135,6 +157,16 @@ fn validate_condition_expr(
           return Err(
             "组合条件 " + kind + " 的子条件 kind 未知: '" + ck + "'",
           )
+        }
+        if ck == "all" || ck == "any" || ck == "not" {
+          let sub_expr = match jstr(cm.get("expr")) {
+            Some(e) => e
+            None => ""
+          }
+          match validate_condition_expr(ck, sub_expr) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
         }
       }
       _ =>
@@ -180,6 +212,11 @@ fn parse_str_array(v : Json, field : String) -> Result[Array[String], String] {
 /// 未知字段 / 类型错一律报 schema 错；无该字段 → None（v1.0 行为不变）。
 fn parse_acceptance(v : Json?) -> Result[AcceptanceSpec?, String] {
   match v {
+    // BUG-13：键存在但不是 JSON 对象时，旧实现落 `_ => Ok(None)`，与「键缺失」
+    // 一视同仁——`"acceptance": "..."`（漏花括号）会把验收门静默关掉，本该被
+    // 拦下的命令照常 accepted，与「类型错一律报 schema 错」的承诺相反。
+    // 显式 null 仍等价缺省（零回归）。
+    None | Some(Json::Null) => Ok(None)
     Some(Object(m)) => {
       // fail-closed：只允许已知字段
       for key in m.keys() {
@@ -237,7 +274,7 @@ fn parse_acceptance(v : Json?) -> Result[AcceptanceSpec?, String] {
         }),
       )
     }
-    _ => Ok(None)
+    Some(_) => Err("acceptance 必须是 JSON 对象")
   }
 }
 
@@ -385,6 +422,7 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
         )
       }
       let argv = match m.get("argv") {
+        None => None
         Some(Array(items)) => {
           let a : Array[String] = []
           for it in items {
@@ -395,18 +433,23 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
                 }
                 a.push(s)
               }
-              _ => ()
+              // BUG-14：旧实现静默丢弃非字符串元素（["echo",42] → ["echo"]），
+              // 实际执行的命令与配置文本不一致；必须报 schema 错。
+              _ => return Err("动作 argv 元素必须是字符串")
             }
           }
           Some(a)
         }
-        _ => None
+        // BUG-14：非数组 argv（如 "echo hi"）旧实现静默当作缺省，运行期才报
+        // 「缺少 argv」；配置期即 fail-closed。
+        Some(_) => return Err("动作 argv 必须是字符串数组")
       }
       let target = jstr(m.get("target"))
       let body = jstr(m.get("body"))
-      let ttl = match jint(m.get("ttl")) {
-        Some(t) => t
-        None => DEFAULT_TTL_SECONDS
+      let ttl = match strict_int(m.get("ttl"), "动作 ttl") {
+        Ok(Some(t)) => t
+        Ok(None) => DEFAULT_TTL_SECONDS
+        Err(e) => return Err(e)
       }
       let cleanup = match jstr(m.get("cleanup")) {
         Some(c) => c
@@ -469,9 +512,11 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
         None
       }
       // timeout_ms 为通用字段（command/webhook/mcp 均可用），不分 kind 解析
-      let timeout_ms = match jint(m.get("timeout_ms")) {
-        Some(t) => t
-        None => 5000
+      let timeout_ms = match
+        strict_int(m.get("timeout_ms"), "动作 timeout_ms") {
+        Ok(Some(t)) => t
+        Ok(None) => 5000
+        Err(e) => return Err(e)
       }
       let server = if kind == "mcp_tool_call" {
         jstr(m.get("server"))
@@ -614,6 +659,10 @@ fn parse_action(v : Json) -> Result[ActionSpec, String] {
 /// （v1.0 行为不变）。
 fn parse_guard(v : Json?) -> Result[GuardSpec?, String] {
   match v {
+    // BUG-13：同 parse_acceptance——「键存在但不是对象」必须报错，否则
+    // `"guard": "test -f x"`（漏花括号）把守卫门静默关掉，规则在未做环境
+    // 准入的情况下照常执行（安全门 fail-open）。显式 null 等价缺省。
+    None | Some(Json::Null) => Ok(None)
     Some(Object(m)) => {
       // fail-closed：只允许已知字段
       for key in m.keys() {
@@ -651,7 +700,7 @@ fn parse_guard(v : Json?) -> Result[GuardSpec?, String] {
       }
       Ok(Some({ argv, on_fail, }))
     }
-    _ => Ok(None)
+    Some(_) => Err("guard 必须是 JSON 对象")
   }
 }
 
@@ -680,7 +729,15 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
         Some(x) => x
         None => ""
       }
-      let events = jstr_array(m.get("events"))
+      // BUG-14：events / patterns / exclude 曾用宽松 jstr_array —— 「类型写错」
+      // 与「键缺失」一视同仁，exclude 写成字符串（漏方括号）会静默变成空
+      // 排除列表，规则因此作用到本应排除的文件上（events/patterns 虽会被
+      // 必填校验兜住，但报的是误导性的「缺少 events」）。这里统一严格解析。
+      let events = match
+        strict_str_array(m.get("events"), "规则 " + id + " 的 events") {
+        Ok(a) => a
+        Err(e) => return Err(e)
+      }
       // 验证事件类型（EP-03b：interval:<ms> 触发源放行，间隔下限 INTERVAL_MIN_MS）
       for e in events {
         if e.has_prefix("interval:") {
@@ -713,14 +770,22 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
             return Err("规则 " + id + ": 无效的事件类型 '" + e + "'")
         }
       }
-      let patterns = jstr_array(m.get("patterns"))
+      let patterns = match
+        strict_str_array(m.get("patterns"), "规则 " + id + " 的 patterns") {
+        Ok(a) => a
+        Err(e) => return Err(e)
+      }
       // 验证 glob 模式（非空）
       for p in patterns {
         if p == "" {
           return Err("规则 " + id + ": 空的 glob 模式")
         }
       }
-      let exclude = jstr_array(m.get("exclude"))
+      let exclude = match
+        strict_str_array(m.get("exclude"), "规则 " + id + " 的 exclude") {
+        Ok(a) => a
+        Err(e) => return Err(e)
+      }
       let condition = match parse_condition(m.get("condition")) {
         Ok(c) => c
         Err(e) => return Err("规则 " + id + ": " + e)
@@ -736,13 +801,17 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
           }
         _ => ()
       }
-      let stop_after = match jbool(m.get("stop_after")) {
-        Some(b) => b
-        None => false
+      let stop_after = match
+        strict_bool(m.get("stop_after"), "规则 " + id + " 的 stop_after") {
+        Ok(Some(b)) => b
+        Ok(None) => false
+        Err(e) => return Err(e)
       }
-      let priority = match jint(m.get("priority")) {
-        Some(p) => p
-        None => PRIORITY_MEDIUM_MIN
+      let priority = match
+        strict_int(m.get("priority"), "规则 " + id + " 的 priority") {
+        Ok(Some(p)) => p
+        Ok(None) => PRIORITY_MEDIUM_MIN
+        Err(e) => return Err(e)
       }
       let guard_spec = match parse_guard(m.get("guard")) {
         Ok(g) => g
@@ -765,25 +834,42 @@ fn parse_rule(v : Json) -> Result[Rule, String] {
 }
 
 ///|
-/// 解析日志配置
-fn parse_logging_config(v : Json?) -> LoggingConfig {
+/// 解析日志配置（fail-closed：未知键 / 类型错一律报 schema 错）
+///
+/// 旧实现用 `jbool/jstr` 宽松取值：`"enabled": "false"`（引号包布尔）静默按
+/// 默认 true 处理，「关日志」配置实际不生效；`"enable": false`（拼错键）同样
+/// 被静默忽略。与同文件其余 fail-closed 段（condition/acceptance/guard/index）
+/// 相反，故此处改为严格解析。
+fn parse_logging_config(v : Json?) -> Result[LoggingConfig, String] {
   match v {
+    None | Some(Null) => Ok(LoggingConfig::new())
     Some(Object(m)) => {
-      let enabled = match jbool(m.get("enabled")) {
-        Some(b) => b
+      for key in m.keys() {
+        let known = key == "enabled" || key == "log_dir" || key == "log_file"
+        if !known {
+          return Err("logging 含未知字段: " + key)
+        }
+      }
+      let enabled = match m.get("enabled") {
         None => true
+        Some(True) => true
+        Some(False) => false
+        Some(_) =>
+          return Err("logging.enabled 必须是布尔值（true/false）")
       }
-      let log_dir = match jstr(m.get("log_dir")) {
-        Some(d) => d
+      let log_dir = match m.get("log_dir") {
         None => ""
+        Some(String(d)) => d
+        Some(_) => return Err("logging.log_dir 必须是字符串")
       }
-      let log_file = match jstr(m.get("log_file")) {
-        Some(f) => f
+      let log_file = match m.get("log_file") {
         None => DEFAULT_LOG_FILE
+        Some(String(f)) => f
+        Some(_) => return Err("logging.log_file 必须是字符串")
       }
-      { enabled, log_dir, log_file, }
+      Ok({ enabled, log_dir, log_file, })
     }
-    _ => LoggingConfig::new()
+    Some(_) => Err("logging 必须是 JSON 对象")
   }
 }
 
@@ -792,36 +878,106 @@ fn parse_logging_config(v : Json?) -> LoggingConfig {
 ///
 /// 未知键策略沿用既有 fail-closed：index 段必须是显式声明且类型正确的
 /// 键；畸形/未知键按 schema 校验报错。
-fn parse_index_config(v : Json?) -> IndexConfig {
+///
+/// 旧实现用 `jbool/jstr/jstr_array` 取值，这三者对「键存在但类型错」与
+/// 「键缺失」一视同仁（都返回 None / 空数组），于是：
+///   - `"index": {"exclude": "*.log"}`（漏写方括号）静默变成「无排除规则」，
+///     索引把本该排除的目录整棵吃进来；
+///   - `"index": {"excludes": ["*.log"]}`（拼错键）同样被静默忽略；
+///   - `"index": {"enabled": "true"}`（引号包住布尔）静默按 false 处理，
+///     索引从不启动，而配置校验一路绿灯。
+/// 与本文件多条 fail-closed 承诺相反（见 parse_rule / parse_acceptance /
+/// parse_guard 的未知字段检查），故此处改为严格解析。
+fn parse_index_config(v : Json?) -> Result[IndexConfig, String] {
   match v {
+    // 显式 null / 缺省都表示「不启用索引」，保持既有语义（零回归）
+    None | Some(Null) => Ok(IndexConfig::new())
     Some(Object(m)) => {
-      let enabled = match jbool(m.get("enabled")) {
-        Some(b) => b
+      for key in m.keys() {
+        let known = key == "enabled" ||
+          key == "db_path" ||
+          key == "include" ||
+          key == "exclude" ||
+          key == "embed"
+        if !known {
+          return Err("index 含未知字段: " + key)
+        }
+      }
+      let enabled = match m.get("enabled") {
         None => false
+        Some(True) => true
+        Some(False) => false
+        Some(_) =>
+          return Err("index.enabled 必须是布尔值（true/false）")
       }
-      let db_path = match jstr(m.get("db_path")) {
-        Some(d) => d
+      let db_path = match m.get("db_path") {
         None => ""
+        Some(String(d)) => d
+        Some(_) => return Err("index.db_path 必须是字符串")
       }
-      let include_list = jstr_array(m.get("include"))
-      let exclude = jstr_array(m.get("exclude"))
+      let include_list = match
+        strict_str_array(m.get("include"), "index.include") {
+        Ok(a) => a
+        Err(e) => return Err(e)
+      }
+      let exclude = match strict_str_array(m.get("exclude"), "index.exclude") {
+        Ok(a) => a
+        Err(e) => return Err(e)
+      }
       let embed = match m.get("embed") {
+        None => EmbedConfig::new()
         Some(Object(em)) => {
-          let en = match jbool(em.get("enabled")) {
-            Some(b) => b
-            None => false
+          for key in em.keys() {
+            let known = key == "enabled" || key == "model"
+            if !known {
+              return Err("index.embed 含未知字段: " + key)
+            }
           }
-          let model = match jstr(em.get("model")) {
-            Some(x) => x
+          let en = match em.get("enabled") {
+            None => false
+            Some(True) => true
+            Some(False) => false
+            Some(_) =>
+              return Err(
+                "index.embed.enabled 必须是布尔值（true/false）",
+              )
+          }
+          let model = match em.get("model") {
             None => ""
+            Some(String(x)) => x
+            Some(_) => return Err("index.embed.model 必须是字符串")
           }
           { enabled: en, model, }
         }
-        _ => EmbedConfig::new()
+        Some(_) => return Err("index.embed 必须是 JSON 对象")
       }
-      { enabled, db_path, include_glob: include_list, exclude, embed, }
+      Ok({ enabled, db_path, include_glob: include_list, exclude, embed, })
     }
-    _ => IndexConfig::new()
+    Some(_) => Err("index 必须是 JSON 对象")
+  }
+}
+
+///|
+/// 严格字符串数组：缺失 → 空数组；存在则必须是「全部元素为字符串」的数组。
+///
+/// 与「宽松取值」（非字符串元素静默丢弃、非数组静默当缺失）不同，这里把
+/// 类型错当配置错误上报——排除/白名单规则被静默丢弃的代价是索引/执行结果
+/// 整体失真。用于 index.include/exclude、rule.events/patterns/exclude、
+/// 顶层 allowed_programs/extensions、mcp server_args。
+fn strict_str_array(v : Json?, field : String) -> Result[Array[String], String] {
+  match v {
+    None => Ok([])
+    Some(Array(items)) => {
+      let out : Array[String] = []
+      for it in items {
+        match it {
+          String(s) => out.push(s)
+          _ => return Err(field + " 的元素必须是字符串")
+        }
+      }
+      Ok(out)
+    }
+    Some(_) => Err(field + " 必须是字符串数组")
   }
 }
 
@@ -843,7 +999,7 @@ fn has_overlap(patterns1 : Array[String], patterns2 : Array[String]) -> Bool {
 fn has_event_overlap(events1 : Array[String], events2 : Array[String]) -> Bool {
   for e1 in events1 {
     for e2 in events2 {
-      if e1 == "all" || e2 == "all" || e1 == e2 {
+      if e1 == "all" || e2 == "all" || e1 == "*" || e2 == "*" || e1 == e2 {
         return true
       }
     }
@@ -1010,9 +1166,11 @@ pub fn Config::from_json(text : String) -> Result[Config, String] {
   let j = @json.parse(text) catch {
     _ => return Err("配置 JSON 解析失败")
   }
-  let schema_version = match jint(jget(j, "schema_version")) {
-    Some(v) => v
-    None => 1
+  let schema_version = match
+    strict_int(jget(j, "schema_version"), "schema_version") {
+    Ok(Some(v)) => v
+    Ok(None) => 1
+    Err(e) => return Err(e)
   }
   let watch_id = match jstr(jget(j, "watch_id")) {
     Some(v) => v
@@ -1022,16 +1180,19 @@ pub fn Config::from_json(text : String) -> Result[Config, String] {
     Some(v) => v
     None => ""
   }
-  let recursive = match jbool(jget(j, "recursive")) {
-    Some(b) => b
-    None => true
+  let recursive = match strict_bool(jget(j, "recursive"), "recursive") {
+    Ok(Some(b)) => b
+    Ok(None) => true
+    Err(e) => return Err(e)
   }
-  let debounce_ms = match jint(jget(j, "debounce_ms")) {
-    Some(v) => v
-    None => 0
+  let debounce_ms = match strict_int(jget(j, "debounce_ms"), "debounce_ms") {
+    Ok(Some(v)) => v
+    Ok(None) => 0
+    Err(e) => return Err(e)
   }
   let rules : Array[Rule] = []
   match jget(j, "rules") {
+    None => ()
     Some(Array(items)) =>
       for it in items {
         match parse_rule(it) {
@@ -1039,12 +1200,31 @@ pub fn Config::from_json(text : String) -> Result[Config, String] {
           Err(e) => return Err(e)
         }
       }
-    _ => ()
+    // BUG-15：旧实现把「rules 不是数组」与「rules 缺失」一视同仁。index-only
+    // 配置（rules 空 + index.enabled=true）本就合法，于是 `"rules": {...}`
+    // 这种漏方括号写法会让全部规则被静默丢弃，守护只建索引不执行任何规则。
+    Some(_) => return Err("rules 必须是数组")
   }
-  let allowed_programs = jstr_array(jget(j, "allowed_programs"))
-  let extensions = jstr_array(jget(j, "extensions"))
-  let logging = parse_logging_config(jget(j, "logging"))
-  let index = parse_index_config(jget(j, "index"))
+  // BUG-14：allowed_programs / extensions 曾用宽松 jstr_array —— 写成字符串
+  // （漏方括号）静默变成空白名单（所有命令被拒，只给「不在白名单」的误导性
+  // 警告）；extensions 里的非字符串元素静默丢弃。统一严格解析。
+  let allowed_programs = match
+    strict_str_array(jget(j, "allowed_programs"), "allowed_programs") {
+    Ok(a) => a
+    Err(e) => return Err(e)
+  }
+  let extensions = match strict_str_array(jget(j, "extensions"), "extensions") {
+    Ok(a) => a
+    Err(e) => return Err(e)
+  }
+  let logging = match parse_logging_config(jget(j, "logging")) {
+    Ok(l) => l
+    Err(e) => return Err(e)
+  }
+  let index = match parse_index_config(jget(j, "index")) {
+    Ok(i) => i
+    Err(e) => return Err(e)
+  }
   let cfg = {
     schema_version,
     watch_id,
@@ -1175,18 +1355,28 @@ fn validate_config(cfg : Config) -> Result[Config, String] {
     }
     // guard 程序同样进白名单校验（与 command 同策略，PLAN-gates.md §二 用例3）
     match r.guard_spec {
-      Some(g) => {
-        let prog = g.argv[0]
-        if !cfg.allowed_programs.contains(prog) {
+      Some(g) =>
+        // 边界：GuardSpec 是 pub(all) 结构，validate(cfg) 可被编程调用方
+        // （测试 / 嵌入方）传入空 argv；旧实现直接 g.argv[0] 越界 → 校验
+        // 进程 abort（配置问题被放大成崩溃），并由 run_guard 的 argv[0] 复用。
+        if g.argv.length() > 0 {
+          let prog = g.argv[0]
+          if !cfg.allowed_programs.contains(prog) {
+            warns.push(
+              "⚠️ 安全: 规则 '" +
+              r.id +
+              "' 的 guard 程序 '" +
+              prog +
+              "' 不在 allowed_programs 白名单中，运行时将被 ExecPolicy 拒绝",
+            )
+          }
+        } else {
           warns.push(
-            "⚠️ 安全: 规则 '" +
+            "⚠️ 规则 '" +
             r.id +
-            "' 的 guard 程序 '" +
-            prog +
-            "' 不在 allowed_programs 白名单中，运行时将被 ExecPolicy 拒绝",
+            "' 的 guard.argv 为空，该守卫无法执行",
           )
         }
-      }
       None => ()
     }
   }
